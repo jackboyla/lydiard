@@ -13933,3 +13933,7 @@ select {
 .training-week-block .week-day-cell[hidden] {
   display: none !important;
 }
+
+.training-week-block.current-week:has(.log-week-row) {
+  border-left-width: 1px;
+}
