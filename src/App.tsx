@@ -164,6 +164,9 @@ const WeeklyIntensityChart = lazy(() => import('./components/WeeklyIntensityChar
 const ProgressZoneBreakdown = lazy(() => import('./components/ProgressZoneBreakdown'));
 const LazyAdvancedAnalysis = lazy(() => import('./components/AdvancedAnalysis'));
 
+const WEEK_PER_ROW_KEY = 'lydiard.log.weekPerRow';
+const MOBILE_LOG_QUERY = '(max-width: 760px)';
+
 export default function App() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [apiWeeks, setApiWeeks] = useState<WeeklyRunBlock[]>([]);
@@ -210,6 +213,22 @@ export default function App() {
   const [view, setView] = useState<ViewMode>(() => viewFromLocation());
   const [logMode, setLogMode] = useState<LogMode>(() => logModeFromLocation());
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const [mobileLog, setMobileLog] = useState(() => window.matchMedia(MOBILE_LOG_QUERY).matches);
+  const [weekPerRow, setWeekPerRow] = useState(() => {
+    try {
+      return window.localStorage.getItem(WEEK_PER_ROW_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    const query = window.matchMedia(MOBILE_LOG_QUERY);
+    const update = () => setMobileLog(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
   const [bestEffortScope, setBestEffortScope] = useState<BestEffortScope>('all');
   const [trainingJump, setTrainingJump] = useState<TrainingJumpApi | null>(null);
   const [progressViewState, setProgressViewState] = useState<ProgressViewState>({
@@ -820,6 +839,7 @@ export default function App() {
         </button>
 
         <button
+          ref={menuToggleRef}
           className="topbar-menu-toggle"
           type="button"
           aria-label={menuOpen ? 'Close settings' : 'Open settings'}
@@ -870,6 +890,27 @@ export default function App() {
                 }}
               />
             </>
+          )}
+
+          {view === 'log' && logMode === 'list' && mobileLog && (
+            <button
+              className="utility-menu-button"
+              type="button"
+              onClick={() => {
+                const next = !weekPerRow;
+                setWeekPerRow(next);
+                try {
+                  window.localStorage.setItem(WEEK_PER_ROW_KEY, String(next));
+                } catch {
+                  // The layout can still be changed while storage is unavailable.
+                }
+                setMenuOpen(false);
+                menuToggleRef.current?.focus();
+              }}
+            >
+              <CalendarDays size={15} aria-hidden="true" />
+              {weekPerRow ? 'Switch to day-by-day' : 'Switch to week per row'}
+            </button>
           )}
 
           {view === 'log' && logMode === 'list' && trainingJump && trainingJump.months.length > 0 && (
@@ -1075,6 +1116,7 @@ export default function App() {
         </main>
       ) : (
         <TrainingView
+          weekPerRow={mobileLog && weekPerRow}
           activities={activities}
           analyses={usingSample ? [] : analyses}
           gymSessions={gymSessions}

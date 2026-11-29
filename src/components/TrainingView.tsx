@@ -77,6 +77,7 @@ export interface TrainingJumpApi {
 }
 
 interface TrainingViewProps {
+  weekPerRow: boolean;
   activities: ActivitySummary[];
   analyses: WeeklyAnalysis[];
   gymSessions: GymSession[];
@@ -101,6 +102,11 @@ interface WeekEntry {
   weekId: string;
   week?: WeekLoadSummary;
   gym: GymSession[];
+}
+
+interface WeekRowSelection {
+  dayId: string | null;
+  selectDay: (dayId: string | null) => void;
 }
 
 interface CalendarDay {
@@ -179,6 +185,7 @@ const ZONE_TEMPLATES: ZoneTemplate[] = [
 ];
 
 export function TrainingView({
+  weekPerRow,
   activities,
   analyses,
   gymSessions,
@@ -196,6 +203,8 @@ export function TrainingView({
   dailyCheckins,
   recoveryNights,
 }: TrainingViewProps) {
+  const [selectedDayId, selectDay] = useState<string | null>(null);
+  const weekRow = weekPerRow ? { dayId: selectedDayId, selectDay } : undefined;
   const [visibleWeekCount, setVisibleWeekCount] = useState(INITIAL_WEEK_COUNT);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewDetail, setPreviewDetail] = useState<ActivityDetail | null>(null);
@@ -337,6 +346,7 @@ export function TrainingView({
   const revealActivityWeek = useCallback((activityId: string) => {
     const session = loadModel.sessionsById.get(activityId);
     if (!session) return;
+    selectDay(session.day);
     const index = scoped.weekEntries.findIndex((entry) => entry.weekId === session.weekId);
     if (index >= 0) {
       setVisibleWeekCount((current) => Math.max(current, index + 1 + JUMP_BUFFER_WEEKS));
@@ -653,6 +663,7 @@ export function TrainingView({
                       onPreview={openPreview}
                       onPrefetch={prefetchDetail}
                       onSaveDayNote={onSaveDayNote}
+                      weekRow={weekRow}
                       currentWeek={entry.weekId === currentWeekId}
                     />
                   ) : (
@@ -662,6 +673,7 @@ export function TrainingView({
                       planByDate={planByDate}
                       checkinByDate={checkinByDate}
                       onSaveDayNote={onSaveDayNote}
+                      weekRow={weekRow}
                       currentWeek={entry.weekId === currentWeekId}
                     />
                   )}
@@ -697,6 +709,7 @@ function WeekBlock({
   onPrefetch,
   onSaveDayNote,
   currentWeek,
+  weekRow,
 }: {
   week: WeekLoadSummary;
   gym: GymSession[];
@@ -709,6 +722,7 @@ function WeekBlock({
   onPrefetch: (id: string) => void;
   onSaveDayNote: TrainingViewProps['onSaveDayNote'];
   currentWeek: boolean;
+  weekRow?: WeekRowSelection;
 }) {
   const days = buildWeekCalendarDays(week.weekId, week.sessions, gym, planByDate, checkinByDate);
   const intensityMinutes = weeklyIntensityMinutes(week.sessions, thresholdPaceSecPerKm);
@@ -733,6 +747,7 @@ function WeekBlock({
       </header>
       <WeekCalendar
         days={days}
+        weekRow={weekRow}
         thresholdPaceSecPerKm={thresholdPaceSecPerKm}
         previewId={previewId}
         onPreview={onPreview}
@@ -995,6 +1010,7 @@ function NoRunWeekBlock({
   checkinByDate,
   onSaveDayNote,
   currentWeek,
+  weekRow,
 }: {
   weekId: string;
   gym: GymSession[];
@@ -1002,6 +1018,7 @@ function NoRunWeekBlock({
   checkinByDate: Map<string, DailyCheckin>;
   onSaveDayNote: TrainingViewProps['onSaveDayNote'];
   currentWeek: boolean;
+  weekRow?: WeekRowSelection;
 }) {
   const days = buildWeekCalendarDays(weekId, [], gym, planByDate, checkinByDate);
   const label = `Week of ${formatWeekIdLabel(weekId)}`;
@@ -1024,13 +1041,14 @@ function NoRunWeekBlock({
           />
         </div>
       </header>
-      <WeekCalendar days={days} onSaveDayNote={onSaveDayNote} ariaLabel={`${label} calendar`} />
+      <WeekCalendar days={days} weekRow={weekRow} onSaveDayNote={onSaveDayNote} ariaLabel={`${label} calendar`} />
     </article>
   );
 }
 
 function WeekCalendar({
   days,
+  weekRow,
   thresholdPaceSecPerKm,
   previewId,
   onPreview,
@@ -1039,6 +1057,7 @@ function WeekCalendar({
   ariaLabel,
 }: {
   days: CalendarDay[];
+  weekRow?: WeekRowSelection;
   thresholdPaceSecPerKm?: number;
   previewId?: string | null;
   onPreview?: (id: string) => void;
@@ -1046,25 +1065,58 @@ function WeekCalendar({
   onSaveDayNote: TrainingViewProps['onSaveDayNote'];
   ariaLabel: string;
 }) {
+  const selectedDay = weekRow && days.find((day) => day.dayId === weekRow.dayId);
   return (
-    <div className="week-calendar-grid" role="list" aria-label={ariaLabel}>
-      {days.map((day) => (
-        <CalendarDayColumn
-          key={day.dayId}
-          day={day}
-          thresholdPaceSecPerKm={thresholdPaceSecPerKm}
-          previewId={previewId ?? null}
-          onPreview={onPreview}
-          onPrefetch={onPrefetch}
-          onSaveDayNote={onSaveDayNote}
-        />
-      ))}
-    </div>
+    <>
+      {weekRow && (
+        <div className="log-week-row" role="group" aria-label={ariaLabel}>
+          {days.map((day) => {
+            const expanded = selectedDay === day;
+            return (
+              <button
+                key={day.dayId}
+                type="button"
+                className={`log-week-day tone-${day.tone}`}
+                aria-expanded={expanded}
+                onClick={() => weekRow.selectDay(expanded ? null : day.dayId)}
+              >
+                <span>{day.weekday}</span>
+                <time dateTime={day.dayId}>{day.dateLabel}</time>
+                {day.sessions.length > 0 && <strong>{day.distanceKm.toFixed(1)} km</strong>}
+                {day.sessions.length > 1 && <span>{day.sessions.length} runs</span>}
+                {day.gym.length > 0 && <span>{day.gym.length} gym</span>}
+                {day.sessions.length === 0 && day.gym.length === 0 && <span>Rest</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div
+        className="week-calendar-grid"
+        role="group"
+        aria-label={ariaLabel}
+        hidden={Boolean(weekRow && !selectedDay)}
+      >
+        {days.map((day) => (
+          <CalendarDayColumn
+            key={day.dayId}
+            day={day}
+            hidden={Boolean(weekRow && selectedDay !== day)}
+            thresholdPaceSecPerKm={thresholdPaceSecPerKm}
+            previewId={previewId ?? null}
+            onPreview={onPreview}
+            onPrefetch={onPrefetch}
+            onSaveDayNote={onSaveDayNote}
+          />
+        ))}
+      </div>
+    </>
   );
 }
 
 function CalendarDayColumn({
   day,
+  hidden,
   thresholdPaceSecPerKm,
   previewId,
   onPreview,
@@ -1072,6 +1124,7 @@ function CalendarDayColumn({
   onSaveDayNote,
 }: {
   day: CalendarDay;
+  hidden: boolean;
   thresholdPaceSecPerKm?: number;
   previewId: string | null;
   onPreview?: (id: string) => void;
@@ -1089,6 +1142,7 @@ function CalendarDayColumn({
   return (
     <section
       className={`week-day-cell tone-${day.tone}${hasRun ? ' has-run' : ''}${hasGym ? ' has-gym' : ''}${hasCheckin ? ' has-checkin' : ''}${hasNote ? ' has-note' : ''}${isToday ? ' is-today' : ''}`}
+      hidden={hidden}
       aria-label={`${day.weekday} ${day.dateLabel}`}
       aria-current={isToday ? 'date' : undefined}
     >
@@ -2279,7 +2333,7 @@ function buildWeekCalendarDays(
     return {
       dayId,
       weekday: WEEKDAY_LABELS[index],
-      dateLabel: new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(day),
+      dateLabel: new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(day),
       sessions: daySessions,
       gym: dayGym,
       distanceKm: daySessions.reduce((total, session) => total + session.activity.distanceKm, 0),
