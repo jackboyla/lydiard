@@ -30,6 +30,7 @@ assert.deepEqual(
 );
 
 const groups = streamBestEffortsForActivity(activity);
+assert.deepEqual(streamBestEffortsForActivity({ ...activity, movingTimeSec: null, distanceKm: null }), groups);
 for (const label of ['200m', '400m', '800m']) {
   assert(groups.some((group) => group.label === label), `${label} run effort is missing`);
 }
