@@ -13,7 +13,8 @@ function median(values: number[]) {
 
 function sourceMethod(record: RecoveryObservation) {
   const methods = record.raw?.restingHrCalculationMethods;
-  return Array.isArray(methods) && methods.length === 1 ? String(methods[0]) : 'unknown';
+  if (!Array.isArray(methods) || !methods.length) return 'unknown';
+  return methods.length === 1 ? String(methods[0]) : 'mixed';
 }
 
 function restingQuality(record: RecoveryObservation, reference: number[]) {
@@ -39,7 +40,7 @@ export function describeRecovery(records: RecoveryObservation[], from: string) {
       (n) => n.record.day >= cutoff && n.record.day < record.day,
     );
     const method = sourceMethod(record);
-    const comparable = nights.filter((n) => n.method === method);
+    const comparable = method === 'mixed' ? [] : nights.filter((n) => n.method === method);
     const reference = comparable
       .filter((n) => n.usable)
       .map((n) => n.record.restingHrBpm)

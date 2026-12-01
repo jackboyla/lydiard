@@ -25,6 +25,11 @@ assert.equal(
   'invalid',
 );
 assert.equal(describeRecovery([alternate], day(0))[0].baseline.restingHrBpm.value, null);
+const mixed = describeRecovery([...records.slice(0, 28), {
+  ...conflict, raw: { restingHrConflict: true, restingHrCalculationMethods: ['WITH_SLEEP', 'unknown'] },
+}], day(28))[0];
+assert.equal(mixed.restingHrCalculationMethod, 'mixed');
+assert.equal(mixed.baseline.restingHrBpm.count, 0);
 assert.deepEqual(evidenceObservationRow({ altered_gait: 0, pain_after: null }), {
   alteredGait: null,
   painAfter: null,

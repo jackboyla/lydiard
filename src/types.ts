@@ -187,6 +187,7 @@ export interface ActivitySummary {
   endLat?: number;
   endLng?: number;
   summaryPolyline?: string; // encoded polyline for the overview map
+  hasRecordedRoute?: boolean;
   hasStreams: boolean;
   decouplingPct?: number; // true stream-derived HR-pace decoupling
   activityNote?: string; // runner-authored note attached to this activity

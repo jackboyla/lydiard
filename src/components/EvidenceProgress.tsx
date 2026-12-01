@@ -81,7 +81,7 @@ function Comparisons({
           <select name="routeActivityId" defaultValue="">
             <option value="">All routes</option>
             {activities
-              .filter((a) => a.summaryPolyline)
+              .filter((a) => a.hasRecordedRoute)
               .map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.startDateLocal.slice(0, 10)} · {a.name}
