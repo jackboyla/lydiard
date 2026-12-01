@@ -1,3 +1,4 @@
+import './evidenceSurfaces.css';
 import { useState } from 'react';
 import { getJson, mutationJson, triggerGarminSync } from '../data/api';
 import type { SyncStatus } from '../types';
@@ -77,13 +78,19 @@ export function EvidenceAccess({
     <>
       <section className="ev-card">
         <h2>Coverage and ingestion</h2>
-        <p>
-          {status.activityCount} recorded activities · {status.streamedCount} with stored streams
-        </p>
-        <p>
-          First record {status.dateRange.first?.slice(0, 10) ?? 'unknown'} · Last record{' '}
-          {status.dateRange.last?.slice(0, 10) ?? 'unknown'}
-        </p>
+        <dl className="ev-data-summary">
+          {[
+            ['Recorded activities', status.activityCount],
+            ['With stored streams', status.streamedCount],
+            ['First record', status.dateRange.first?.slice(0, 10) ?? 'Unknown'],
+            ['Last record', status.dateRange.last?.slice(0, 10) ?? 'Unknown'],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
         <p>
           Last sync {status.lastSyncAt ?? 'unknown'} · Source {status.source ?? 'unknown'}
         </p>
@@ -132,9 +139,32 @@ export function EvidenceAccess({
             )}
           </p>
         ))}
-        <h3>Coverage in selected period</h3>
+      </section>
+      <section className="ev-card">
+        <h2>Exports and agent access</h2>
+        <p>
+          Use a bearer token in the Authorization header. Agents can page through history, inspect source laps
+          and request original streams and their provenance.
+        </p>
+        <a href="/openapi.json">OpenAPI specification</a>{' '}
+        <button disabled={busy} onClick={download}>
+          Export selected activity summaries
+        </button>
+      </section>
+      <p role="status">{message}</p>
+      <section className="ev-card">
+        <h2>Coverage in selected period</h2>
         <ReadState error={manifest.error} waiting={!manifest.data} />
-        {manifest.data && <p>{manifest.data.collections.map((c) => c.name + ' · ' + c.count).join(' / ')}</p>}
+        {manifest.data && (
+          <dl className="ev-data-counts">
+            {manifest.data.collections.map((c) => (
+              <div key={c.name}>
+                <dt>{c.name}</dt>
+                <dd>{c.count}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         {manifest.data && (
           <p>
             Original archive coverage ·{' '}
@@ -171,7 +201,9 @@ export function EvidenceAccess({
             )}
           </>
         )}
-        <h3>Resting HR quality by source</h3>
+      </section>
+      <section className="ev-card">
+        <h2>Resting HR quality by source</h2>
         <ReadState error={recovery.error} waiting={!recovery.data} />
         {recovery.data && (
           <>
@@ -205,18 +237,6 @@ export function EvidenceAccess({
           </>
         )}
       </section>
-      <section className="ev-card">
-        <h2>Exports and agent access</h2>
-        <p>
-          Use a bearer token in the Authorization header. Agents can page through history, inspect source laps
-          and request original streams and their provenance.
-        </p>
-        <a href="/openapi.json">OpenAPI specification</a>{' '}
-        <button disabled={busy} onClick={download}>
-          Export selected activity summaries
-        </button>
-      </section>
-      <p role="status">{message}</p>
     </>
   );
 }

@@ -1,30 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { WeekLoadSummary } from '../analysis/loadModel';
+import type { EvidenceWeek } from '../data/deriveWeekly';
+
+type ChartWeek = Pick<
+  EvidenceWeek,
+  'weekStart' | 'distanceKm' | 'durationSec' | 'durationHours' | 'elevationGainM' | 'activityCount'
+> & { daysElapsed: number };
 
 export type WeeklyTotalsMetric = 'time' | 'distance';
 
 const FILL_ID = 'weekly-totals-fill';
 
-/**
- * Weekly totals as a filled trend line: the selected week drives the headline
- * distance / time / elevation readout, the same way the Strava progress chart
- * reads. Hovering or focusing a week selects it; activating it opens that week
- * in Log (on phones the first tap selects and the second opens).
- */
 export function WeeklyTotalsChart({
   weeks,
   metric,
   activeWeekId,
-  armedWeekId,
   onSelectWeek,
   onActivateWeek,
 }: {
-  weeks: WeekLoadSummary[];
+  weeks: ChartWeek[];
   metric: WeeklyTotalsMetric;
   activeWeekId: string | null;
-  armedWeekId: string | null;
   onSelectWeek: (weekId: string) => void;
-  onActivateWeek: (weekId: string, pointerActivated: boolean) => void;
+  onActivateWeek: (weekId: string) => void;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -44,8 +41,8 @@ export function WeeklyTotalsChart({
   }, [weeks.length]);
 
   const chart = useMemo(() => buildChart(weeks, metric, width), [weeks, metric, width]);
-  const selected = weeks.find((week) => week.weekId === activeWeekId) ?? weeks[weeks.length - 1];
-  const selectedPoint = chart.points.find((point) => point.week.weekId === selected?.weekId);
+  const selected = weeks.find((week) => week.weekStart === activeWeekId) ?? weeks[weeks.length - 1];
+  const selectedPoint = chart.points.find((point) => point.week.weekStart === selected?.weekStart);
 
   /** The week nearest a screen x, so a thumb anywhere over the plot tracks the line. */
   const weekAtClientX = (clientX: number): string | null => {
@@ -58,12 +55,12 @@ export function WeeklyTotalsChart({
     for (const point of chart.points) {
       if (Math.abs(point.x - x) < Math.abs(nearest.x - x)) nearest = point;
     }
-    return nearest.week.weekId;
+    return nearest.week.weekStart;
   };
 
   const trackTo = (clientX: number) => {
     const weekId = weekAtClientX(clientX);
-    if (weekId && weekId !== selected?.weekId) onSelectWeek(weekId);
+    if (weekId && weekId !== selected?.weekStart) onSelectWeek(weekId);
   };
 
   if (!selected || chart.points.length === 0) {
@@ -77,19 +74,28 @@ export function WeeklyTotalsChart({
   return (
     <div className="weekly-totals">
       <div className="weekly-totals-summary" aria-live="polite">
-        <h3>{formatWeekRange(selected.weekId)}</h3>
+        <h3>
+          {formatWeekRange(selected.weekStart)}
+          {selected.daysElapsed < 7 && (
+            <small className="weekly-partial"> · {selected.daysElapsed} of 7 days elapsed</small>
+          )}
+        </h3>
         <div className="weekly-totals-stats">
           <div>
             <span>Distance</span>
-            <strong>{selected.distanceKm.toFixed(2)} km</strong>
+            <strong>{selected.distanceKm == null ? '—' : selected.distanceKm.toFixed(2) + ' km'}</strong>
           </div>
           <div>
             <span>Time</span>
-            <strong>{formatHoursMinutes(selected.durationHours)}</strong>
+            <strong>{formatDuration(selected.durationSec)}</strong>
           </div>
           <div>
             <span>Elev Gain</span>
-            <strong>{Math.round(weekElevationM(selected)).toLocaleString()} m</strong>
+            <strong>
+              {selected.elevationGainM == null
+                ? '—'
+                : Math.round(selected.elevationGainM).toLocaleString() + ' m'}
+            </strong>
           </div>
         </div>
       </div>
@@ -99,7 +105,7 @@ export function WeeklyTotalsChart({
           ref={svgRef}
           className="weekly-totals-chart"
           viewBox={`0 0 ${chart.width} ${chart.height}`}
-          role="img"
+          role="group"
           aria-label={`${weeks.length} weekly totals by ${metric === 'time' ? 'training time' : 'distance'}`}
         >
           <defs>
@@ -112,7 +118,9 @@ export function WeeklyTotalsChart({
           {chart.gridLines.map((line) => (
             <g key={line.ratio} className="weekly-totals-grid">
               <line x1={chart.left} y1={line.y} x2={chart.right} y2={line.y} />
-              <text x={chart.right + 8} y={line.y + 4}>{line.label}</text>
+              <text x={chart.right + 8} y={line.y + 4}>
+                {line.label}
+              </text>
             </g>
           ))}
 
@@ -129,20 +137,28 @@ export function WeeklyTotalsChart({
             />
           )}
 
-          {chart.showMarkers && chart.points.map((point) => (
-            <circle
-              key={point.week.weekId}
-              className="weekly-totals-dot"
-              cx={point.x}
-              cy={point.y}
-              r={4}
-            />
-          ))}
+          {chart.points.map(
+            (point) =>
+              point.y != null && (
+                <circle
+                  key={point.week.weekStart}
+                  className="weekly-totals-dot"
+                  cx={point.x}
+                  cy={point.y}
+                  r={4}
+                />
+              ),
+          )}
 
-          {selectedPoint && (
+          {selectedPoint?.y != null && (
             <>
               <circle className="weekly-totals-halo" cx={selectedPoint.x} cy={selectedPoint.y} r={11} />
-              <circle className="weekly-totals-dot selected" cx={selectedPoint.x} cy={selectedPoint.y} r={5.5} />
+              <circle
+                className="weekly-totals-dot selected"
+                cx={selectedPoint.x}
+                cy={selectedPoint.y}
+                r={5.5}
+              />
             </>
           )}
 
@@ -156,23 +172,23 @@ export function WeeklyTotalsChart({
               the scrub surface below so a thumb can slide across the whole plot. */}
           {chart.points.map((point) => (
             <rect
-              key={`hit-${point.week.weekId}`}
-              className={`weekly-totals-hit${point.week.weekId === selected.weekId ? ' selected' : ''}`}
+              key={`hit-${point.week.weekStart}`}
+              className={`weekly-totals-hit${point.week.weekStart === selected.weekStart ? ' selected' : ''}`}
               x={point.x - chart.columnWidth / 2}
               y={chart.top}
               width={chart.columnWidth}
               height={chart.bottom - chart.top}
               role="button"
               tabIndex={0}
-              aria-label={`${point.week.label}, ${formatWeekTotals(point.week)}${armedWeekId === point.week.weekId ? ', activate again to open in Log' : ''}`}
-              onFocus={() => onSelectWeek(point.week.weekId)}
+              aria-label={`${formatWeekRange(point.week.weekStart)}, ${formatWeekTotals(point.week)}, show weekly details`}
+              onFocus={() => onSelectWeek(point.week.weekStart)}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' && event.key !== ' ') return;
                 event.preventDefault();
-                onActivateWeek(point.week.weekId, false);
+                onActivateWeek(point.week.weekStart);
               }}
             >
-              <title>{`${point.week.label} · ${formatWeekTotals(point.week)}`}</title>
+              <title>{`${formatWeekRange(point.week.weekStart)} · ${formatWeekTotals(point.week)}`}</title>
             </rect>
           ))}
 
@@ -201,12 +217,14 @@ export function WeeklyTotalsChart({
             onPointerUp={(event) => {
               if (!scrubbing.current) return;
               scrubbing.current = false;
-              // A slide reads the weeks; only a tap in place opens one in Log.
+              // A slide reads the weeks; only a tap in place opens its detail row.
               if (travelled.current > 8) return;
               const weekId = weekAtClientX(event.clientX);
-              if (weekId) onActivateWeek(weekId, true);
+              if (weekId) onActivateWeek(weekId);
             }}
-            onPointerCancel={() => { scrubbing.current = false; }}
+            onPointerCancel={() => {
+              scrubbing.current = false;
+            }}
           />
         </svg>
       </div>
@@ -214,31 +232,58 @@ export function WeeklyTotalsChart({
   );
 }
 
-function buildChart(weeks: WeekLoadSummary[], metric: WeeklyTotalsMetric, width: number) {
+function buildChart(weeks: ChartWeek[], metric: WeeklyTotalsMetric, width: number) {
   const compact = width < 520;
   const height = compact ? 200 : 240;
   const left = 12;
   const right = width - (compact ? 54 : 64);
   const top = 16;
   const bottom = height - 30;
-  const values = weeks.map((week) => (metric === 'time' ? week.durationHours : week.distanceKm));
-  const yMax = niceMax(Math.max(...values, 0));
-  const step = weeks.length > 1 ? (right - left) / (weeks.length - 1) : 0;
-  const x = (index: number) => (weeks.length > 1 ? left + index * step : (left + right) / 2);
+  const values = weeks.map((week) => (metric === 'distance' ? week.distanceKm : week.durationHours));
+  const yMax = niceMax(Math.max(0, ...values.filter((value): value is number => value != null)));
+  const start = Date.parse(weeks[0]?.weekStart ?? '');
+  const weekOffset = (week: ChartWeek) => (Date.parse(week.weekStart) - start) / (7 * 86400000);
+  const span = weeks.length ? weekOffset(weeks[weeks.length - 1]) : 0;
+  const step = (right - left) / (span || 1);
   const y = (value: number) => bottom - (value / yMax) * (bottom - top);
-  const points = weeks.map((week, index) => ({
-    week,
-    value: values[index],
-    x: round(x(index)),
-    y: round(y(values[index])),
-  }));
-
-  const linePath = points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
-  const first = points[0];
-  const last = points[points.length - 1];
-  const areaPath = points.length > 0
-    ? `${linePath} L ${last.x} ${bottom} L ${first.x} ${bottom} Z`
-    : '';
+  const points = weeks.map((week, index) => {
+    const offset = weekOffset(week);
+    const value = values[index];
+    return {
+      week,
+      offset,
+      x: round(span ? left + offset * step : (left + right) / 2),
+      y: value == null ? null : round(y(value)),
+    };
+  });
+  const lines: string[] = [];
+  const areas: string[] = [];
+  let firstX = 0;
+  points.forEach((point, index) => {
+    if (point.y == null) return;
+    const previous = points[index - 1];
+    if (
+      previous?.y == null ||
+      previous.offset !== point.offset - 1 ||
+      previous.week.daysElapsed < 7 ||
+      point.week.daysElapsed < 7
+    ) {
+      firstX = point.x;
+      lines.push(`M ${point.x} ${point.y}`);
+    } else {
+      lines[lines.length - 1] += ` L ${point.x} ${point.y}`;
+    }
+    const next = points[index + 1];
+    if (
+      next?.y == null ||
+      next.offset !== point.offset + 1 ||
+      next.week.daysElapsed < 7 ||
+      point.week.daysElapsed < 7
+    )
+      areas.push(`${lines[lines.length - 1]} L ${point.x} ${bottom} L ${firstX} ${bottom} Z`);
+  });
+  const linePath = lines.join(' ');
+  const areaPath = areas.join(' ');
 
   return {
     width,
@@ -250,8 +295,7 @@ function buildChart(weeks: WeekLoadSummary[], metric: WeeklyTotalsMetric, width:
     points,
     linePath,
     areaPath,
-    columnWidth: weeks.length > 1 ? step : right - left,
-    showMarkers: weeks.length > 1 && step >= 16,
+    columnWidth: step,
     gridLines: [1, 0.5, 0].map((ratio) => ({
       ratio,
       y: round(y(yMax * ratio)),
@@ -263,38 +307,35 @@ function buildChart(weeks: WeekLoadSummary[], metric: WeeklyTotalsMetric, width:
 
 /** One label per month, thinned on narrow screens so the ticks never collide. */
 function buildMonthTicks(
-  points: Array<{ week: WeekLoadSummary; x: number }>,
+  points: Array<{ week: ChartWeek; x: number }>,
   compact: boolean,
   left: number,
   right: number,
 ): Array<{ key: string; x: number; label: string }> {
   const starts = points.filter((point, index) => {
     if (index === 0) return true;
-    return monthKey(point.week.weekId) !== monthKey(points[index - 1].week.weekId);
+    return monthKey(point.week.weekStart) !== monthKey(points[index - 1].week.weekStart);
   });
   const interval = starts.length > (compact ? 5 : 9) ? Math.ceil(starts.length / (compact ? 5 : 9)) : 1;
   return starts
     .filter((_, index) => index % interval === 0)
     .map((point) => ({
-      key: monthKey(point.week.weekId),
+      key: monthKey(point.week.weekStart),
       // Centred labels at either end would run off the plot, so hold them inside it.
       x: Math.min(Math.max(point.x, left + 14), right - 14),
       label: new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' })
-        .format(weekDate(point.week.weekId))
+        .format(weekDate(point.week.weekStart))
         .toUpperCase(),
     }));
 }
 
-function weekElevationM(week: WeekLoadSummary): number {
-  return week.sessions.reduce((total, session) => total + (session.activity.elevationGainM || 0), 0);
+function formatWeekTotals(week: ChartWeek): string {
+  return `${week.distanceKm == null ? '—' : week.distanceKm.toFixed(1) + ' km'} · ${formatDuration(week.durationSec)} · ${week.activityCount} runs${week.daysElapsed < 7 ? ` · ${week.daysElapsed} of 7 days elapsed` : ''}`;
 }
 
-function formatWeekTotals(week: WeekLoadSummary): string {
-  return `${week.distanceKm.toFixed(1)} km · ${formatHoursMinutes(week.durationHours)} · ${week.activityCount} ${week.activityCount === 1 ? 'run' : 'runs'}`;
-}
-
-function formatHoursMinutes(hours: number): string {
-  const minutes = Math.max(0, Math.round(hours * 60));
+function formatDuration(seconds: number | null): string {
+  if (seconds == null) return '—';
+  const minutes = Math.round(seconds / 60);
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
 
@@ -303,7 +344,8 @@ function formatWeekRange(weekId: string): string {
   const start = weekDate(weekId);
   const end = new Date(start.getTime() + 6 * 86_400_000);
   const day = (date: Date) => date.getUTCDate();
-  const month = (date: Date) => new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' }).format(date);
+  const month = (date: Date) =>
+    new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' }).format(date);
   const year = (date: Date) => date.getUTCFullYear();
   if (year(start) !== year(end)) {
     return `${day(start)} ${month(start)} ${year(start)} – ${day(end)} ${month(end)} ${year(end)}`;
@@ -318,7 +360,7 @@ function formatAxisValue(value: number, metric: WeeklyTotalsMetric): string {
   if (metric === 'time') {
     return Number.isInteger(value) || value >= 10 ? `${Math.round(value)}h` : `${value.toFixed(1)}h`;
   }
-  return `${Math.round(value)} km`;
+  return `${Number(value.toPrecision(3))} km`;
 }
 
 function niceMax(value: number): number {

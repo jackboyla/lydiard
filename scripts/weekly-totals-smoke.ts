@@ -39,139 +39,73 @@ try {
       });
     }
 
-    // `networkidle` never settles against production, so wait on the chart itself.
-    await page.goto(`${BASE_URL}/?view=progress`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.weekly-totals-hit', { timeout: 45_000 });
-    await page.waitForTimeout(500);
-
-    const rollingDates = await page.evaluate(() => {
-      const end = new Date();
-      end.setHours(0, 0, 0, 0);
-      const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
-      return {
-        startDay: start.getDate(),
-        startMonth: start.getMonth(),
-        startYear: start.getFullYear(),
-        endDay: end.getDate(),
-        endMonth: end.getMonth(),
-        endYear: end.getFullYear(),
-      };
-    });
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'];
-    const expectedRollingRange = rollingDates.startYear !== rollingDates.endYear
-      ? `${rollingDates.startDay} ${months[rollingDates.startMonth]} ${rollingDates.startYear}–${rollingDates.endDay} ${months[rollingDates.endMonth]} ${rollingDates.endYear}, inclusive`
-      : rollingDates.startMonth === rollingDates.endMonth
-        ? `${rollingDates.startDay}–${rollingDates.endDay} ${months[rollingDates.endMonth]} ${rollingDates.endYear}, inclusive`
-        : `${rollingDates.startDay} ${months[rollingDates.startMonth]}–${rollingDates.endDay} ${months[rollingDates.endMonth]} ${rollingDates.endYear}, inclusive`;
-    const rollingRange = (await page.locator('.progress-date-range').innerText()).trim();
-    assert(
-      rollingRange === expectedRollingRange,
-      `${label}: rolling range is "${rollingRange}" instead of "${expectedRollingRange}".`,
-    );
-
-    const weekCount = await page.locator('.weekly-totals-hit').count();
-    assert(weekCount > 4, `${label}: expected a week per point, got ${weekCount}.`);
-
-    const readout = () => page.locator('.weekly-totals-summary h3').innerText();
+    const url = new URL(BASE_URL);
+    url.searchParams.set('view', 'progress');
+    if (process.env.LYDIARD_TEST_MONTH) url.searchParams.set('month', process.env.LYDIARD_TEST_MONTH);
+    const weeksResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/agent/weeks');
+    await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+    const { records } = await (await weeksResponse).json() as {
+      records: { weekStart: string; distanceKm: number | null; durationSec: number | null; elevationGainM: number | null }[];
+    };
+    const hits = page.locator('.weekly-totals-hit');
+    await hits.first().waitFor();
+    assert(records.length >= 2 && await hits.count() === records.length, label + ': choose a period with at least two recorded weeks.');
     const surface = page.locator('.weekly-totals-surface');
-    // Raw mouse/touch coordinates need the chart on screen; only clicks auto-scroll.
     await surface.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
     const box = (await surface.boundingBox())!;
-    assert(box && box.width > 100, `${label}: the scrub surface has no usable box.`);
-    const atFraction = (fraction: number) => box.x + box.width * fraction;
     const midY = box.y + box.height / 2;
-
-    // A pointer moving over the plot tracks the week under it.
-    const before = await readout();
-    await page.mouse.move(atFraction(0.15), midY);
-    await page.waitForTimeout(250);
-    const after = await readout();
-    assert(after !== before, `${label}: moving over the chart left the readout on ${before}.`);
-
-    // Sliding across the plot must sweep through weeks without opening one.
-    const sweep = new Set<string>();
-    await page.mouse.move(atFraction(0.1), midY);
+    const readout = () => page.locator('.weekly-totals-summary h3').innerText();
+    await page.mouse.move(box.x + 2, midY);
+    const firstWeek = await readout();
     await page.mouse.down();
-    for (let step = 1; step <= 8; step += 1) {
-      await page.mouse.move(atFraction(0.1 + step * 0.1), midY);
-      await page.waitForTimeout(80);
-      sweep.add(await readout());
-    }
+    await page.mouse.move(box.x + box.width - 2, midY, { steps: 10 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
-    assert(sweep.size >= 3, `${label}: a slide across the chart only reached ${sweep.size} week(s).`);
-    let view = new URL(page.url()).searchParams.get('view');
-    assert(view === 'progress', `${label}: sliding across the chart navigated to ${view}.`);
+    assert(await readout() !== firstWeek, label + ': scrubbing should change the displayed week.');
+    assert(await page.locator('.ev-weeks details[open]').count() === 0, label + ': scrubbing opened weekly details.');
 
+    await hits.first().focus();
+    assert(await readout() === firstWeek, label + ': keyboard focus should select the first week.');
+    const first = records[0];
     const stats = await page.locator('.weekly-totals-stats strong').allInnerTexts();
-    assert(
-      stats.length === 3 && stats.every((value) => value.trim().length > 0),
-      `${label}: expected distance, time and elevation, got ${stats.join(' | ')}.`,
-    );
+    const minutes = Math.round((first.durationSec ?? 0) / 60);
+    assert(stats[0] === (first.distanceKm == null ? '—' : first.distanceKm.toFixed(2) + ' km'), label + ': distance differs from weekly record.');
+    assert(stats[1] === (first.durationSec == null ? '—' : Math.floor(minutes / 60) + 'h ' + String(minutes % 60).padStart(2, '0') + 'm'), label + ': time differs from weekly record.');
+    assert(stats[2] === (first.elevationGainM == null ? '—' : Math.round(first.elevationGainM).toLocaleString() + ' m'), label + ': elevation differs from weekly record.');
+    await page.keyboard.press('Enter');
+    const firstRow = page.locator('#week-' + first.weekStart);
+    assert(await firstRow.evaluate(el => (el as HTMLDetailsElement).open && el.querySelector('summary') === document.activeElement), label + ': keyboard activation should open and focus the selected week.');
 
-    // Volume sits straight under the summary cards, with the rolling 7-day card after it.
-    const order = await page.evaluate(() => [...document.querySelectorAll('.progress-view > *')].map((node) => node.className));
-    const volumeAt = order.findIndex((name) => name.includes('weekly-totals-panel'));
-    assert(
-      volumeAt === order.findIndex((name) => name.includes('progress-snapshot')) + 1
-        && order[volumeAt + 1]?.includes('rolling-load-panel'),
-      `${label}: unexpected Progress order ${order.join(' | ')}.`,
-    );
-
-    // The rolling readout tracks the day under the pointer and ends on today by default.
-    const rolling = page.locator('.rolling-load-surface');
-    const rollingReadout = () => page.locator('.rolling-load-summary h3').innerText();
-    const rollingEnd = await rollingReadout();
-    assert(rollingEnd.startsWith('7 days to '), `${label}: rolling readout reads "${rollingEnd}".`);
-    await rolling.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(300);
-    const rollingBox = (await rolling.boundingBox())!;
-    await page.mouse.move(rollingBox.x + rollingBox.width * 0.3, rollingBox.y + rollingBox.height / 2);
-    await page.waitForTimeout(250);
-    assert(await rollingReadout() !== rollingEnd, `${label}: the rolling chart ignored the pointer.`);
-    const rollingStats = await page.locator('.rolling-load-stats strong').allInnerTexts();
-    assert(rollingStats.length === 3, `${label}: expected rolling distance, time and runs, got ${rollingStats.join(' | ')}.`);
+    await page.getByRole('button', { name: 'Time', exact: true }).click();
+    await page.getByRole('group', { name: /weekly totals by training time/ }).waitFor();
     await surface.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(300);
     const tapBox = (await surface.boundingBox())!;
-    const tapX = tapBox.x + tapBox.width * 0.5;
-    const tapY = tapBox.y + tapBox.height / 2;
+    const x = tapBox.x + tapBox.width - 2, y = tapBox.y + tapBox.height / 2;
+    if (mobile) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    const lastRow = page.locator('#week-' + records.at(-1)!.weekStart);
+    assert(await lastRow.evaluate(el => (el as HTMLDetailsElement).open), label + ': tapping the last week should open its details.');
 
-    // A tap in place opens the week; phones need the second tap to confirm.
-    await page.mouse.click(tapX, tapY);
-    if (mobile) {
-      await page.waitForTimeout(300);
-      await page.mouse.click(tapX, tapY);
+    const recoveryResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/recovery');
+    await page.getByRole('button', { name: 'Training Log', exact: true }).click();
+    const { nights } = await (await recoveryResponse).json() as { nights: unknown[] };
+    if (nights.length) {
+      for (const metric of ['sleep', 'hrv']) {
+        const chart = page.locator('.recovery-chart-' + metric);
+        await chart.getByRole('button', { name: '30D' }).click();
+        const plot = chart.locator('.recovery-chart-surface');
+        await plot.scrollIntoViewIfNeeded();
+        const bounds = (await plot.boundingBox())!;
+        await page.mouse.move(bounds.x + 1, bounds.y + bounds.height / 2);
+        const date = await chart.locator('.recovery-chart-readout small').innerText();
+        await chart.locator('svg[tabindex]').press('ArrowRight');
+        assert(await chart.locator('.recovery-chart-readout small').innerText() !== date, label + ': ' + metric + ' should read the next day.');
+      }
     }
-    await page.waitForTimeout(1500);
-    view = new URL(page.url()).searchParams.get('view');
-    assert(view === 'log', `${label}: tapping a week opened ${view} instead of Log.`);
-
-    // The Log's sleep and HRV charts scrub the same way, when the deployment has Fitbit nights.
-    const recoveryCharts = page.locator('.recovery-chart');
-    let recoveryBars = 0;
-    if (await recoveryCharts.count() > 0) {
-      assert(await recoveryCharts.count() === 2, `${label}: expected sleep and HRV charts at the top of Log.`);
-      const sleep = recoveryCharts.first();
-      await sleep.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(300);
-      const sleepReadout = () => sleep.locator('.recovery-chart-readout').innerText();
-      const latestNight = await sleepReadout();
-      const sleepBox = (await sleep.locator('.recovery-chart-surface').boundingBox())!;
-      await page.mouse.move(sleepBox.x + sleepBox.width * 0.08, sleepBox.y + sleepBox.height / 2);
-      await page.waitForTimeout(250);
-      assert(await sleepReadout() !== latestNight, `${label}: moving over the sleep chart left the readout on ${latestNight}.`);
-      await sleep.getByRole('button', { name: '30D' }).click();
-      recoveryBars = await sleep.locator('.recovery-chart-bar').count();
-      assert(recoveryBars > 7 && recoveryBars <= 30, `${label}: the 30-day sleep chart drew ${recoveryBars} nights.`);
-    }
-
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert(overflow <= 0, `${label}: the page overflows horizontally by ${overflow}px.`);
 
     assert(pageErrors.length === 0, `${label}: page errors — ${pageErrors.slice(0, 3).join(' | ')}`);
-    console.log(`${label}: ${weekCount} weeks · slide swept ${sweep.size} · ${stats.join(' / ')} · ${recoveryBars} sleep nights in 30D`);
+    console.log(`${label}: ${records.length} weeks, ${stats.join(' / ')}, ${nights.length} recovery records.`);
     await page.close();
   }
 } finally {

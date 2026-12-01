@@ -1,0 +1,293 @@
+.training-log-shell {
+  min-width: 0;
+}
+.training-month-divider {
+  display: flex;
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  background: var(--app-bg);
+  padding: 30px 4px 10px;
+  border-bottom: 2px solid var(--rule);
+  color: var(--text-strong);
+  font-size: clamp(1.35rem, 2.2vw, 2rem);
+  font-weight: 800;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+}
+.training-week-block {
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+.training-week-block-wrap + .training-week-block-wrap .training-week-block {
+  border-top: 0;
+}
+.training-week-block.current-week {
+  border-left: 6px solid var(--accent);
+}
+.training-week-head {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface-soft);
+}
+.training-week-heading-content,
+.training-week-title-group,
+.week-total-readout {
+  display: flex;
+  align-items: center;
+}
+.training-week-heading-content {
+  justify-content: space-between;
+  gap: 24px;
+}
+.training-week-title-group {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.training-week-title-group h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 780;
+}
+.current-week-marker,
+.week-day-head em {
+  width: fit-content;
+  padding: 3px 6px;
+  color: #fff;
+  background: var(--accent);
+  font-size: 0.58rem;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.week-total-readout > div {
+  display: grid;
+  min-width: 84px;
+  padding: 5px 12px;
+  border-left: 1px solid var(--border);
+}
+.week-total-readout span,
+.week-day-head > span,
+.calendar-run-metrics small {
+  color: var(--muted);
+  font-size: 0.62rem;
+  font-weight: 760;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.week-total-readout strong {
+  color: var(--text-strong);
+  font-weight: 760;
+}
+.week-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border);
+}
+.training-log-shell .week-day-cell {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: var(--surface);
+}
+.week-day-cell.has-run {
+  background: var(--surface-soft);
+}
+.week-day-cell.has-gym:not(.has-run) {
+  background: #21231b;
+}
+.week-day-cell.is-today {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.week-day-head {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-height: 79px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.has-run .week-day-head {
+  box-shadow: inset 0 4px 0 var(--steady);
+}
+.week-day-head strong {
+  font-size: 1.02rem;
+  font-weight: 780;
+}
+.week-day-head small {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.week-day-stack {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 166px;
+  padding: 9px;
+  overflow-wrap: anywhere;
+}
+.week-day-stack p,
+.week-day-stack details {
+  margin: 0;
+  font-size: 0.73rem;
+}
+.week-day-stack details summary {
+  color: var(--note);
+}
+.week-day-stack :is(form, label, textarea) {
+  min-width: 0;
+  width: 100%;
+}
+.training-log-shell .calendar-run-card.ev-record {
+  display: grid;
+  align-items: start;
+  justify-content: stretch;
+  min-width: 0;
+  width: 100%;
+  gap: 8px;
+  margin: 0;
+  padding: 9px;
+  text-align: left;
+  border: 1px solid var(--rule);
+  border-left: 4px solid var(--steady);
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: 2px 2px 0 var(--ink-shadow);
+}
+.calendar-run-card.ev-record span {
+  min-width: 0;
+  white-space: normal;
+}
+.calendar-run-title,
+.calendar-run-primary,
+.calendar-run-metrics > span {
+  display: grid;
+}
+.calendar-run-title strong {
+  color: var(--text-strong);
+  font-size: 0.82rem;
+  line-height: 1.16;
+}
+.calendar-run-title small,
+.calendar-run-primary span {
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+.calendar-run-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.calendar-run-metrics strong {
+  color: var(--text);
+  font-size: 0.72rem;
+}
+.calendar-run-note {
+  color: var(--note);
+}
+.calendar-lap-profile svg {
+  display: block;
+  width: 100%;
+  height: 32px;
+}
+.calendar-lap-profile .zone-recorded {
+  fill: var(--steady);
+}
+.week-day-stack .calendar-gym-pill {
+  font-size: 0.75rem;
+  border-radius: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .training-log-shell .calendar-run-card:hover {
+    border-color: var(--accent);
+    box-shadow: 4px 4px 0 var(--accent);
+    transform: translate(-1px, -1px);
+  }
+}
+.log-week-row {
+  display: none;
+}
+@media (max-width: 760px) {
+  .training-week-head {
+    padding: 12px;
+  }
+  .training-week-heading-content {
+    display: grid;
+    gap: 12px;
+  }
+  .week-total-readout {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .week-total-readout > div {
+    min-width: 0;
+    padding: 3px 8px;
+  }
+  .week-total-readout > div:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .week-calendar-grid {
+    grid-template-columns: 1fr;
+  }
+  .week-day-cell {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr);
+    min-height: 96px;
+  }
+  .week-day-head {
+    min-height: 100%;
+    padding: 11px 8px;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .has-run .week-day-head {
+    box-shadow: inset 4px 0 0 var(--steady);
+  }
+  .week-day-stack {
+    min-height: 94px;
+  }
+  .compact-weeks .log-week-row {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border);
+  }
+  .compact-weeks .log-week-day {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    min-height: 76px;
+    padding: 8px 1px 5px;
+    border: 0;
+    border-top: 3px solid transparent;
+    border-inline-end: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--surface-control);
+    color: var(--muted);
+    font-size: 0.625rem;
+    line-height: 1.2;
+    text-align: center;
+  }
+  .compact-weeks .log-week-day:has(strong) {
+    border-top-color: var(--steady);
+  }
+  .compact-weeks .log-week-day[aria-expanded='true'] {
+    background: var(--surface-raised);
+    color: var(--text-strong);
+  }
+  .compact-weeks .week-day-cell:not(.expanded-day) {
+    display: none;
+  }
+  .compact-weeks .current-week {
+    border-left-width: 1px;
+  }
+}
+@media (max-width: 430px) {
+  .week-day-cell {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+}

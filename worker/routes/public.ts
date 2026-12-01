@@ -150,6 +150,7 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     const activities = await getActivities(c.env.lydiard, {
       from: normalizeFrom(c.req.query('from')),
       to: normalizeTo(c.req.query('to')),
+      lapProfiles: c.req.query('lapProfiles') === '1' && !!c.req.query('from') && !!c.req.query('to'),
     });
     return c.json({activities:activities.map(({startLat,startLng,endLat,endLng,summaryPolyline,...summary})=>summary)});
   });

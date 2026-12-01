@@ -1,0 +1,76 @@
+.workout-detail { min-width: 0; }
+.workout-heading { margin: 20px 0 18px; }
+.workout-heading p, .workout-classification > small:first-child, .workout-metrics dt {
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 750;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.workout-detail .workout-heading h2 {
+  margin: 6px 0;
+  font-size: clamp(1.75rem, 3vw, 2.55rem);
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+.workout-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+  gap: 18px 22px;
+  align-items: start;
+}
+.workout-layout > * { min-width: 0; }
+.workout-route {
+  height: clamp(370px, 52vh, 520px);
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-soft);
+}
+.workout-route .activity-route-map-canvas, .workout-route .activity-route-map-empty { width: 100%; height: 100%; }
+.workout-route .activity-route-map-empty, .workout-route > p {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  color: var(--muted);
+}
+.workout-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.workout-metrics > div, .workout-panel {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+.workout-metrics > div { padding: .75rem; }
+.workout-metrics dd {
+  margin: .4rem 0 0;
+  font-size: clamp(.95rem, 1.7vw, 1.3rem);
+  font-weight: 650;
+}
+.workout-metrics dd small { display: inline; font-size: .7rem; }
+.workout-classification {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 14px 16px;
+  border-left: 4px solid var(--green);
+  background: var(--green-soft);
+}
+.workout-classification strong { font-size: 1.25rem; text-transform: capitalize; }
+.workout-panel { padding: clamp(14px, 2vw, 22px); }
+.workout-panel h3 { margin-top: 0; }
+.workout-feedback textarea { min-height: 5rem; }
+.workout-feedback form > button { margin-top: .75rem; }
+.workout-laps { grid-column: 1 / -1; }
+.workout-laps small { display: block; margin-top: .5rem; }
+@media (max-width: 820px) {
+  .workout-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .workout-route { height: clamp(220px, 42vh, 360px); }
+  .workout-feedback :is(input, select, textarea) { font-size: 16px; }
+}

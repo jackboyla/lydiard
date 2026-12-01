@@ -1,32 +1,23 @@
+import type { EvidenceWeek } from '../data/deriveWeekly';
 import { difficultyRating } from '../data/checkinScale';
 import { useState, type FormEvent } from 'react';
 import type { ActivitySummary, DailyCheckin, RecoveryNight } from '../types';
 import { GoldenZone } from './GoldenZone';
 import { clockTime, ReadState, useRead } from './EvidenceShared';
 import { FatigueEpisodes } from './FatigueEpisodes';
+import './evidenceSurfaces.css';
+import { WeeklyTotalsChart, type WeeklyTotalsMetric } from './WeeklyTotalsChart';
 import { PowerEvidence } from './PowerEvidence';
+import { SectionTabs, tabFromLocation, replaceTabInLocation } from './SectionTabs';
 
-type Week = {
-  qualitySessions: number | null;
-  elevationGainM: number | null;
-  roleSeconds: {
-    work: number;
-    stride: number;
-    recovery: number;
-    warmup: number;
-    cooldown: number;
-    unclassified: number;
-  } | null;
-  coverage: { lapActivities: number; classifiedActivities: number; elevationActivities: number };
-  weekStart: string;
-  distanceKm: number;
-  durationSec: number;
-  runCount: number;
-  runningDays: number;
-  doubleDays: number;
-  longestRunSec: number;
-  daysElapsed: number;
-};
+const sections = [
+  { key: 'load', label: 'Weekly' },
+  { key: 'bests', label: 'Performance' },
+  { key: 'comparisons', label: 'Comparisons' },
+  { key: 'recovery', label: 'Recovery' },
+] as const;
+
+type Week = EvidenceWeek & { runCount: number; daysElapsed: number };
 type Segment = {
   activityId: string;
   startDate: string;
@@ -244,70 +235,119 @@ export function EvidenceProgress({
   activities: ActivitySummary[];
   open: (id: string) => void;
 }) {
+  const [tab, setTab] = useState(() => tabFromLocation(sections, 'load'));
   const [cursor, setCursor] = useState('');
+  const [metric, setMetric] = useState<WeeklyTotalsMetric>('distance');
+  const [activeWeek, setActiveWeek] = useState<string | null>(null);
   const weeks = useRead<{ records: Week[]; nextCursor: string | null }>(
     '/api/agent/weeks?' + range + '&limit=16' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
   );
   return (
     <>
-      <section className="ev-card">
-        <h2>Weekly running</h2>
-        <ReadState error={weeks.error} waiting={!weeks.data} />
-        {weeks.data && (
-          <div className="ev-weeks">
-            {weeks.data.records.map((w) => (
-              <details key={w.weekStart}>
-                <summary>
-                  <span>
-                    Week of {w.weekStart}
-                    {w.daysElapsed < 7 && <small>{w.daysElapsed} of 7 days elapsed</small>}
-                  </span>
-                  <strong>{w.distanceKm?.toFixed(1) ?? '—'} km</strong>
-                  <span>{clockTime(w.durationSec)}</span>
-                </summary>
-                <p>
-                  {w.runCount} runs across {w.runningDays} days · {w.doubleDays} days with at least two runs ·
-                  Longest run {clockTime(w.longestRunSec)}
-                </p>
-                <p>
-                  Ascent {w.elevationGainM == null ? 'unknown' : Math.round(w.elevationGainM) + ' m'} ·{' '}
-                  {w.coverage.elevationActivities}/{w.runCount} runs with elevation
-                </p>
-                <p>
-                  Inferred interval workouts {w.qualitySessions ?? 'unknown'} ·{' '}
-                  {w.coverage.classifiedActivities}/{w.runCount} runs classified
-                </p>
-                {w.roleSeconds && (
-                  <dl className="ev-lap-roles">
-                    {Object.entries(w.roleSeconds).map(([role, seconds]) => (
-                      <div key={role}>
-                        <dt>{role}</dt>
-                        <dd>{clockTime(seconds)}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                <small>
-                  {w.coverage.lapActivities}/{w.runCount} runs with recorded lap times.
-                </small>
-              </details>
-            ))}
-            {!weeks.data.records.length && <p>No recorded running in this period.</p>}
-          </div>
-        )}
-        {weeks.data?.nextCursor && (
-          <button onClick={() => setCursor(weeks.data!.nextCursor!)}>Next weeks</button>
-        )}
-        <small>
-          Full Monday–Sunday weeks intersecting the selected period. Lap roles are inferred from speed
-          contrasts. Elapsed days describe the calendar, not sensor coverage.
-        </small>
-      </section>
-      <GoldenZone activities={activities} />
-      <Comparisons range={range} open={open} activities={activities} />
-      <PowerEvidence activities={activities} open={open} />
-      <Alignment range={range} activities={activities} />
-      <FatigueEpisodes range={range} activities={activities} />
+      <SectionTabs
+        tabs={sections}
+        active={tab}
+        ariaLabel="Progress sections"
+        onChange={(next) => {
+          setTab(next);
+          replaceTabInLocation(next);
+          document
+            .getElementById('progress-' + tab)
+            ?.closest('main')
+            ?.scrollTo({ top: 0 });
+        }}
+      />
+      <div role="tabpanel" aria-label="Weekly" id="progress-load" hidden={tab !== 'load'}>
+        <section className="ev-card weekly-totals-panel">
+          <header className="ev-surface-heading">
+            <h2>Weekly running</h2>
+            <div className="ev-metric-switch" role="group" aria-label="Weekly progression metric">
+              {(['distance', 'time'] as const).map((value) => (
+                <button key={value} aria-pressed={metric === value} onClick={() => setMetric(value)}>
+                  {value === 'distance' ? 'km' : 'Time'}
+                </button>
+              ))}
+            </div>
+          </header>
+          <ReadState error={weeks.error} waiting={!weeks.data} />
+          {!!weeks.data?.records.length && (
+            <WeeklyTotalsChart
+              weeks={weeks.data.records}
+              metric={metric}
+              activeWeekId={activeWeek}
+              onSelectWeek={setActiveWeek}
+              onActivateWeek={(week) => {
+                setActiveWeek(week);
+                const row = document.getElementById('week-' + week) as HTMLDetailsElement | null;
+                if (row) {
+                  row.open = true;
+                  row.querySelector('summary')?.focus();
+                }
+              }}
+            />
+          )}
+          {weeks.data && (
+            <div className="ev-weeks">
+              {weeks.data.records.map((w) => (
+                <details key={w.weekStart} id={'week-' + w.weekStart}>
+                  <summary>
+                    <span>
+                      Week of {w.weekStart}
+                      {w.daysElapsed < 7 && <small>{w.daysElapsed} of 7 days elapsed</small>}
+                    </span>
+                    <strong>{w.distanceKm?.toFixed(1) ?? '—'} km</strong>
+                    <span>{clockTime(w.durationSec)}</span>
+                  </summary>
+                  <p>
+                    {w.runCount} runs across {w.runningDays} days · {w.doubleDays} days with at least two runs
+                    · Longest run {clockTime(w.longestRunSec)}
+                  </p>
+                  <p>
+                    Ascent {w.elevationGainM == null ? 'unknown' : Math.round(w.elevationGainM) + ' m'} ·{' '}
+                    {w.coverage.elevationActivities}/{w.runCount} runs with elevation
+                  </p>
+                  <p>
+                    Inferred interval workouts {w.qualitySessions ?? 'unknown'} ·{' '}
+                    {w.coverage.classifiedActivities}/{w.runCount} runs classified
+                  </p>
+                  {w.roleSeconds && (
+                    <dl className="ev-lap-roles">
+                      {Object.entries(w.roleSeconds).map(([role, seconds]) => (
+                        <div key={role}>
+                          <dt>{role}</dt>
+                          <dd>{clockTime(seconds)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  <small>
+                    {w.coverage.lapActivities}/{w.runCount} runs with recorded lap times.
+                  </small>
+                </details>
+              ))}
+              {!weeks.data.records.length && <p>No recorded running in this period.</p>}
+            </div>
+          )}
+          {weeks.data?.nextCursor && (
+            <button onClick={() => setCursor(weeks.data!.nextCursor!)}>Next weeks</button>
+          )}
+          <small>
+            Full Monday–Sunday weeks intersecting the selected period. Lap roles are inferred from speed
+            contrasts. Elapsed days describe the calendar, not sensor coverage.
+          </small>
+        </section>
+      </div>
+      <div role="tabpanel" aria-label="Performance" id="progress-bests" hidden={tab !== 'bests'}>
+        <GoldenZone activities={activities} />
+        <PowerEvidence activities={activities} open={open} />
+      </div>
+      <div role="tabpanel" aria-label="Comparisons" id="progress-comparisons" hidden={tab !== 'comparisons'}>
+        <Comparisons range={range} open={open} activities={activities} />
+      </div>
+      <div role="tabpanel" aria-label="Recovery" id="progress-recovery" hidden={tab !== 'recovery'}>
+        <Alignment range={range} activities={activities} />
+        <FatigueEpisodes range={range} activities={activities} />
+      </div>
     </>
   );
 }

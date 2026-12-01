@@ -311,7 +311,7 @@ export function compactLapProfile(lapsJson: string | null | undefined): LapProfi
 
 export async function getActivities(
   db: D1Database,
-  opts: { from?: string; to?: string } = {},
+  opts: { from?: string; to?: string; lapProfiles?: boolean } = {},
 ): Promise<StoredActivity[]> {
   const clauses: string[] = [];
   const binds: string[] = [];
@@ -330,6 +330,7 @@ export async function getActivities(
          a.elapsed_time_s,a.average_heartrate,a.max_heartrate,a.average_cadence_spm,a.elevation_gain_m,
          a.average_watts,a.average_speed,a.has_streams,NULLIF(f.note,'') AS activity_note,
          json_array_length(s.latlng) >= 3 AS has_route
+         ${opts.lapProfiles ? ', s.laps AS laps_json' : ''}
        FROM activities a
        LEFT JOIN activity_streams s ON s.activity_id = a.id
        LEFT JOIN activity_feedback f ON f.activity_id = a.id
@@ -338,7 +339,10 @@ export async function getActivities(
     )
     .bind(...binds)
     .all<ActivityRow>();
-  return result.results.map(rowToActivity);
+  return result.results.map(row => ({
+    ...rowToActivity(row),
+    lapProfile: row.laps_json ? compactLapProfile(row.laps_json) : undefined,
+  }));
 }
 
 // Keep this expression identical to idx_activities_local_week.

@@ -38,7 +38,10 @@ if (API_BASE_URL) {
 }
 
 try {
-  await page.goto(`${BASE_URL}/?view=log`, { waitUntil: 'networkidle' });
+  const url = new URL(BASE_URL);
+  url.searchParams.set('view', 'log');
+  if (process.env.LYDIARD_TEST_MONTH) url.searchParams.set('month', process.env.LYDIARD_TEST_MONTH);
+  await page.goto(url.href, { waitUntil: 'networkidle' });
 
   const dayNoteTrigger = page.getByText('Day notes', { exact: true }).first();
   assert(await dayNoteTrigger.isVisible(), 'No day-note control is visible in Log.');
@@ -50,7 +53,7 @@ try {
   assert(dayNoteFontSize >= 16, `Mobile day-note text is ${dayNoteFontSize}px; Safari may zoom the field.`);
   await dayNoteTrigger.click();
 
-  const runCard = page.locator('.ev-record[aria-expanded]').first();
+  const runCard = page.locator('.calendar-run-card').first();
   assert(await runCard.isVisible(), 'No run is visible in Log.');
   await runCard.click();
   const activityNote = page.getByRole('textbox', { name: 'Workout note', exact: true });

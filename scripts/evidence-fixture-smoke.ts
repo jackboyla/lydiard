@@ -29,7 +29,7 @@ page.on('pageerror', (e) => errors.push(String(e)));
 try {
   await page.goto(base.href);
   await page.getByLabel('Site password').fill(key);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Unlock' }).click();
   const reportDay = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
   const fetched = page.waitForResponse((r) =>
     r.url().includes('/api/checkins?from=' + reportDay + '&to=' + reportDay),
@@ -72,6 +72,7 @@ try {
   await page.getByText('Workout notes saved.').waitFor();
   await page.getByRole('heading', { name: 'Workout chart' }).waitFor();
   await page.getByRole('button', { name: 'Progress & Analysis', exact: true }).click();
+  await page.getByRole('tab', { name: 'Performance', exact: true }).click();
   await page.getByText('Add a verified result', { exact: true }).click();
   await page.getByLabel('Race date').fill(day);
   await page.getByLabel('Finish time').fill('20:00');

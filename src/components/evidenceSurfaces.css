@@ -1,0 +1,243 @@
+.weekly-totals-summary h3 {
+  margin: 0 0 12px;
+  color: var(--text-strong);
+  font-size: clamp(1.1rem, 2.4vw, 1.45rem);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+}
+
+.weekly-totals-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 560px;
+}
+
+.weekly-totals-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.weekly-totals-stats span {
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.weekly-totals-stats strong {
+  color: var(--text-strong);
+  font-size: clamp(1.25rem, 4.2vw, 1.8rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+}
+
+.weekly-totals-chart-shell {
+  width: 100%;
+}
+
+.weekly-totals-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: pan-y;
+}
+
+.weekly-totals-grid line {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.weekly-totals-grid text {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.weekly-totals-fill-top {
+  stop-color: var(--accent);
+  stop-opacity: 0.3;
+}
+
+.weekly-totals-fill-bottom {
+  stop-color: var(--accent);
+  stop-opacity: 0.05;
+}
+
+.weekly-totals-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.weekly-totals-rule {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.weekly-totals-dot {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.weekly-totals-dot.selected {
+  fill: var(--accent);
+}
+
+.weekly-totals-halo {
+  fill: var(--accent);
+  fill-opacity: 0.22;
+}
+
+.weekly-totals-month {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-anchor: middle;
+}
+
+/* Keyboard-only targets: a tap must never leave a focus box on the chart. */
+.weekly-totals-hit {
+  fill: transparent;
+  pointer-events: none;
+  outline: none;
+}
+
+.weekly-totals-hit:focus-visible {
+  fill: var(--accent);
+  fill-opacity: 0.1;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.weekly-totals-surface {
+  fill: transparent;
+  cursor: pointer;
+  outline: none;
+  /* Vertical swipes still scroll the page; sideways drags scrub the weeks. */
+  touch-action: pan-y;
+}
+
+.weekly-totals-caption,
+.weekly-totals-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.ev-surface-heading,
+.ev-metric-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ev-surface-heading {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.ev-surface-heading h2 {
+  margin: 0;
+}
+.ev-metric-switch {
+  background: var(--surface-muted);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+.ev-shell .ev-metric-switch button {
+  background: transparent;
+  border: 0;
+  padding: 4px 12px;
+}
+.ev-shell .ev-metric-switch button[aria-pressed='true'] {
+  color: var(--text-strong, var(--text));
+  background: var(--surface-control);
+  box-shadow: 0 1px 3px #0004;
+}
+.weekly-totals-panel {
+  --accent: var(--color-accent, var(--green));
+}
+.weekly-totals {
+  margin-bottom: 12px;
+}
+.ev-data-summary,
+.ev-data-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  border-top: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+  padding: 12px 0;
+  gap: 12px;
+  margin: 12px 0;
+}
+.ev-data-summary dt,
+.ev-data-counts dt {
+  color: var(--muted);
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+.ev-data-summary dd,
+.ev-data-counts dd {
+  margin: 3px 0 0;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.ev-data-summary dd {
+  font-size: clamp(1.05rem, 2vw, 1.45rem);
+}
+.ev-shell .section-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  backdrop-filter: blur(10px);
+}
+
+.ev-shell .section-tabs button {
+  min-height: 38px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: clamp(0.65rem, 3vw, 0.8rem);
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ev-shell .section-tabs button:hover {
+  color: var(--text-strong);
+}
+
+.ev-shell .section-tabs button.active {
+  color: var(--text-strong);
+  background: var(--surface-control);
+}
+
+
+.weekly-partial {
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 650;
+  letter-spacing: 0;
+}

@@ -17,12 +17,18 @@ try {
     await page.goto(url.href);
     await page.getByRole('heading', { name: 'Daily check-in' }).waitFor();
     await page.getByRole('button', { name: 'Save check-in' }).waitFor();
-    const run = page.locator('button.ev-record[aria-expanded]').first();
+    const run = page.locator('.calendar-run-card').first();
     await run.click();
+    const back = page.getByRole('button', { name: 'Back to log' });
+    await back.waitFor();
+    assert(await back.evaluate((button) => button === document.activeElement), 'Opening a run should focus Back to log.');
     await page.getByRole('heading', { name: 'Recorded laps' }).waitFor();
     await page.getByRole('textbox', { name: 'Workout note', exact: true }).waitFor();
+    await back.click();
+    assert(await run.evaluate((button) => button === document.activeElement), 'Returning should focus the original calendar card.');
     await page.getByRole('button', { name: 'Progress & Analysis', exact: true }).click();
     await page.getByRole('heading', { name: 'Weekly running' }).waitFor();
+    await page.getByRole('tab', { name: 'Performance', exact: true }).click();
     await page
       .getByRole('heading', { name: /Golden Zone/i })
       .first()
