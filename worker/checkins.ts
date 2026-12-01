@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
-import { getDailyCheckin, upsertDailyCheckin, type DailyCheckin, type DailyCheckinInput } from './db';
+import { getDailyCheckin, type DailyCheckin } from './db';
 import type { Env } from './env';
 import { getPushSubscriptions, sendCheckinPush, webPushConfigured } from './webPush';
 
@@ -162,27 +162,16 @@ export function parsePulse(input: Record<string, unknown>): CheckinPulse | Error
 }
 
 export async function savePulse(db: D1Database, day: string, pulse: CheckinPulse, source: string): Promise<DailyCheckin> {
-  const current = await getDailyCheckin(db, day);
-  const input: DailyCheckinInput = {
-    day,
-    energy: pulse.energy,
-    legFreshness: pulse.legFreshness,
-    motivation: pulse.motivation,
-    painLevel: pulse.painLevel,
-    generalFatigue: current?.generalFatigue,
-    lifeStress: current?.lifeStress,
-    leftKneePain: current?.leftKneePain,
-    rightKneePain: current?.rightKneePain,
-    leftAchillesPain: current?.leftAchillesPain,
-    rightAchillesPain: current?.rightAchillesPain,
-    painAlteredGait: current?.painAlteredGait ?? false,
-    illnessSuspected: current?.illnessSuspected ?? false,
-    sleepQuality: pulse.sleepQuality,
-    bodyweightKg: current?.bodyweightKg,
-    note: pulse.note,
-    source,
-  };
-  return upsertDailyCheckin(db, input);
+  const now=new Date().toISOString();
+  await db.prepare(`INSERT INTO daily_checkins(day,leg_freshness,energy,motivation,pain_level,sleep_quality,note,source,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(day) DO UPDATE SET leg_freshness=excluded.leg_freshness,energy=excluded.energy,motivation=excluded.motivation,
+      pain_level=excluded.pain_level,sleep_quality=excluded.sleep_quality,note=excluded.note,source=excluded.source,
+      updated_at=excluded.updated_at,version=daily_checkins.version+1`)
+    .bind(day,pulse.legFreshness,pulse.energy,pulse.motivation,pulse.painLevel,pulse.sleepQuality,pulse.note,source,now,now).run();
+  const saved=await getDailyCheckin(db,day);
+  if (!saved) throw new Error('Daily check-in could not be saved.');
+  return saved;
 }
 
 function parseCompactReply(text: string): CheckinPulse | Error {
@@ -376,7 +365,7 @@ function ratingRow(name: string, label: string, labels: string[], selected: numb
 }
 
 function thanksPage(saved: DailyCheckin): string {
-  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your coach now has the signal for ${escapeHtml(saved.day)}. One off day gets recorded; a trend gets attention.</p><p class="summary">Legs ${saved.legFreshness}/5 · Energy ${saved.energy}/5 · Niggles ${painLabel(saved.painLevel ?? 0)} · Motivation ${saved.motivation}/5 · Sleep ${saved.sleepQuality}/5</p></main>`, 'Check-in saved');
+  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your training log now includes your answers for ${escapeHtml(saved.day)}.</p><p class="summary">Legs ${saved.legFreshness}/5 · Energy ${saved.energy}/5 · Niggles ${painLabel(saved.painLevel ?? 0)} · Motivation ${saved.motivation}/5 · Sleep ${saved.sleepQuality}/5</p></main>`, 'Check-in saved');
 }
 
 function expiredPage(): string {

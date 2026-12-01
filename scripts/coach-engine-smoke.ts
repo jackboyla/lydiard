@@ -17,6 +17,7 @@ import {
 } from '../src/analysis/coachEngine';
 import { buildLoadForecast, estimatePlannedStress } from '../src/analysis/loadForecast';
 import type { StoredPlannedSession } from '../src/data/coachTypes';
+import { decouplingEvidence } from '../worker/streams';
 import { buildImportedTrainingFromActivities } from '../src/data/deriveWeekly';
 
 const weeklyRuns = [0, 7, 14, 21, 56, 63, 70, 77, 84].map((day, index) => ({
@@ -30,9 +31,18 @@ const weeklyRuns = [0, 7, 14, 21, 56, 63, 70, 77, 84].map((day, index) => ({
   elevationGainM: 0,
 }));
 const derivedWeeks = buildImportedTrainingFromActivities([...weeklyRuns].reverse(), 'garmin', 'fixture').weeks;
-assert(derivedWeeks[4].thresholdPaceSecPerKm === 185, 'weekly threshold must include the exact 56-day boundary');
-assert(derivedWeeks[8].thresholdPaceSecPerKm === 305, 'weekly threshold must exclude old runs after a gap');
-assert(derivedWeeks[0].thresholdPaceSecPerKm === 180, 'weekly threshold must exclude future runs');
+assert(derivedWeeks[4].meanRunPaceSecPerKm === 300, 'weekly pace uses only observed moving time and distance');
+assert(derivedWeeks[0].hrvMs === null && derivedWeeks[0].hrPaceDecouplingPct === null, 'missing physiology stays unknown');
+assert(!('thresholdPaceSecPerKm' in derivedWeeks[0]), 'weekly summaries do not infer physiological thresholds');
+
+const time = Array.from({length: 1201}, (_,i) => i);
+const continuous = {timeSec:time,distanceM:time.map(t=>t*3),altitude:time.map(()=>20)};
+const signedDrift = decouplingEvidence({...continuous,heartrate:time.map(t=>t<600 ? 155 : 150)});
+assert(signedDrift.value === -3.3, 'a declining HR at constant speed retains negative decoupling');
+const weeksWithDrift = buildImportedTrainingFromActivities([
+  {...weeklyRuns[0],decouplingPct:signedDrift.value!},{...weeklyRuns[1],decouplingPct:0},
+], 'garmin','fixture').weeks;
+assert(weeksWithDrift[0].hrPaceDecouplingPct === -3.3 && weeksWithDrift[1].hrPaceDecouplingPct === 0, 'signed and zero weekly measurements survive aggregation');
 
 const CP = 300;
 const CS = 4.5;

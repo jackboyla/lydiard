@@ -1,7 +1,7 @@
 {
   "name": "Lydiard Running Companion",
   "short_name": "Lydiard",
-  "description": "A running diary with a coach behind it.",
+  "description": "Running activities, recovery observations and training analysis.",
   "start_url": "/?view=log",
   "scope": "/",
   "display": "standalone",

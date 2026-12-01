@@ -3,15 +3,15 @@ import type {
   ActivityLap,
   ActivityStreams,
   ActivitySummary,
+  SourceActivitySummary,
   GymSession,
   StrengthSet,
   LapProfilePoint,
   RecoveryObservation,
   TrainingPlanDay,
-  WeeklyRunBlock,
 } from '../src/types';
 import { bestEffortsForActivity } from '../src/analysis/bestEfforts';
-import type { ImportedActivity } from '../src/data/deriveWeekly';
+import type { RecoveryDay, ImportedActivity } from '../src/data/deriveWeekly';
 
 export interface AthleteRow {
   id: number;
@@ -165,10 +165,17 @@ export async function replaceTrainingData(db: D1Database): Promise<void> {
   ]);
 }
 
-export async function upsertActivities(db: D1Database, activities: ActivitySummary[]): Promise<void> {
+export async function upsertActivities(db: D1Database, activities: SourceActivitySummary[], authoritative = false): Promise<void> {
   if (activities.length === 0) {
     return;
   }
+  const scalarUpdates = [
+    'average_heartrate', 'max_heartrate', 'average_cadence_spm', 'elevation_gain_m',
+    'relative_effort', 'average_watts', 'average_speed', 'distance_km', 'moving_time_s', 'elapsed_time_s',
+  ].map(column => {
+    const value = authoritative ? `excluded.${column}` : `COALESCE(excluded.${column},activities.${column})`;
+    return `${column}=${value}`;
+  }).join(', ');
   const now = new Date().toISOString();
   const statements = activities.map((activity) =>
     db
@@ -180,13 +187,9 @@ export async function upsertActivities(db: D1Database, activities: ActivitySumma
          ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name, sport_type=excluded.sport_type, start_date=excluded.start_date,
-           start_date_local=excluded.start_date_local, distance_km=excluded.distance_km,
-           moving_time_s=excluded.moving_time_s, elapsed_time_s=excluded.elapsed_time_s,
-           average_heartrate=excluded.average_heartrate, max_heartrate=excluded.max_heartrate,
-           average_cadence_spm=excluded.average_cadence_spm, elevation_gain_m=excluded.elevation_gain_m,
-           relative_effort=excluded.relative_effort, average_watts=excluded.average_watts, average_speed=excluded.average_speed,
-           start_lat=excluded.start_lat, start_lng=excluded.start_lng, end_lat=excluded.end_lat, end_lng=excluded.end_lng,
-           summary_polyline=excluded.summary_polyline, updated_at=excluded.updated_at`,
+           start_date_local=excluded.start_date_local, ${scalarUpdates},
+           start_lat=COALESCE(excluded.start_lat,activities.start_lat), start_lng=COALESCE(excluded.start_lng,activities.start_lng), end_lat=COALESCE(excluded.end_lat,activities.end_lat), end_lng=COALESCE(excluded.end_lng,activities.end_lng),
+           summary_polyline=COALESCE(excluded.summary_polyline,activities.summary_polyline), updated_at=excluded.updated_at`,
       )
       .bind(
         activity.id,
@@ -200,7 +203,7 @@ export async function upsertActivities(db: D1Database, activities: ActivitySumma
         activity.averageHeartRate ?? null,
         activity.maxHeartRate ?? null,
         activity.averageCadenceSpm ?? null,
-        activity.elevationGainM,
+        activity.elevationGainM ?? null,
         activity.relativeEffort ?? null,
         activity.averageWatts ?? null,
         activity.averageSpeed ?? null,
@@ -310,62 +313,59 @@ export async function getActivities(
   const binds: string[] = [];
   if (opts.from) {
     binds.push(opts.from);
-    clauses.push(`a.start_date >= ?${binds.length}`);
+    clauses.push(`coalesce(nullif(a.start_date_local,''),a.start_date) >= ?${binds.length}`);
   }
   if (opts.to) {
     binds.push(opts.to);
-    clauses.push(`a.start_date <= ?${binds.length}`);
+    clauses.push(`coalesce(nullif(a.start_date_local,''),a.start_date) <= ?${binds.length}`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const result = await db
     .prepare(
-      `SELECT a.*, NULLIF(f.note, '') AS activity_note, s.laps AS laps_json
+      `SELECT a.id,a.name,a.sport_type,a.start_date,a.start_date_local,a.distance_km,a.moving_time_s,
+         a.elapsed_time_s,a.average_heartrate,a.max_heartrate,a.average_cadence_spm,a.elevation_gain_m,
+         a.average_watts,a.average_speed,a.has_streams,NULLIF(f.note,'') AS activity_note
        FROM activities a
        LEFT JOIN activity_feedback f ON f.activity_id = a.id
-       LEFT JOIN activity_streams s ON s.activity_id = a.id
        ${where}
        ORDER BY a.start_date ASC`,
     )
     .bind(...binds)
     .all<ActivityRow>();
-  return (result.results ?? []).map((row) => ({
-    ...rowToActivity(row),
-    lapProfile: compactLapProfile(row.laps_json),
-  }));
+  return result.results.map(rowToActivity);
 }
 
-// Weekly derivation needs neither routes nor lap profiles from the diary feed.
-const WEEKLY_FEATURE_COLUMNS = `
-  id, name, sport_type AS type, start_date AS date,
-  distance_km AS distanceKm, moving_time_s AS movingTimeSec, elapsed_time_s AS elapsedTimeSec,
-  average_heartrate AS averageHeartRate, average_cadence_spm AS averageCadenceSpm,
-  elevation_gain_m AS elevationGainM, relative_effort AS relativeEffort, decoupling_pct AS decouplingPct`;
+// Keep this expression identical to idx_activities_local_week.
+export const localWeekSql = "date(substr(coalesce(nullif(start_date_local,''),start_date),1,10),'-6 days','weekday 1')";
+export const runningTypeSql = "(sport_type LIKE '%run%' OR sport_type LIKE '%jog%')";
 
-export type WeeklyFeatureInputRow = Omit<ImportedActivity, 'date'> & { date: string };
-
-export async function getActivitiesForWeeklyFeatures(db: D1Database): Promise<ImportedActivity[]> {
-  const result = await db
-    .prepare(`SELECT ${WEEKLY_FEATURE_COLUMNS} FROM activities ORDER BY start_date ASC`)
-    .all<WeeklyFeatureInputRow>();
-  return (result.results ?? []).map((row) => ({ ...row, date: new Date(row.date) }));
+export async function getWeeklyRecoveryInputs(db: D1Database, from = '0001-01-01', to = '9999-12-31') {
+  const result = await db.prepare(`
+    SELECT d.day,d.source,d.hrv_rmssd_ms AS hrvMs,d.sleep_duration_min / 60.0 AS sleepHours
+    FROM daily_recovery d WHERE day BETWEEN ?1 AND ?2 AND NOT EXISTS
+      (SELECT 1 FROM recovery_sources r WHERE r.day=d.day AND r.source=d.source)
+    UNION ALL
+    SELECT r.day,r.source,json_extract(r.payload_json,'$.hrvRmssdMs'),
+      json_extract(r.payload_json,'$.sleepDurationMin') / 60.0
+    FROM recovery_sources r JOIN (SELECT max(id) AS id FROM recovery_sources
+      WHERE day BETWEEN ?1 AND ?2 GROUP BY day,source) latest ON r.id=latest.id
+    ORDER BY day,source
+  `).bind(from,to).all<RecoveryDay>();
+  return result.results;
 }
 
-/** One page of weekly-feature inputs after a (start_date, id) cursor, for recomputation outside the Worker. */
-export async function getWeeklyFeatureInputPage(
-  db: D1Database,
-  after: { date: string; id: string } | null,
-  limit: number,
-): Promise<WeeklyFeatureInputRow[]> {
-  const result = await db
-    .prepare(
-      `SELECT ${WEEKLY_FEATURE_COLUMNS} FROM activities
-       WHERE (start_date, id) > (?1, ?2)
-       ORDER BY start_date ASC, id ASC
-       LIMIT ?3`,
-    )
-    .bind(after?.date ?? '', after?.id ?? '', limit)
-    .all<WeeklyFeatureInputRow>();
-  return result.results ?? [];
+export async function weeklyRuns(db: D1Database, first: string, last: string): Promise<ImportedActivity[]> {
+  const {results} = await db.prepare(`
+    SELECT id, name, sport_type AS type, start_date AS date,
+      substr(coalesce(nullif(start_date_local,''),start_date),1,10) AS localDay,
+      distance_km AS distanceKm,moving_time_s AS movingTimeSec,elapsed_time_s AS elapsedTimeSec,
+      elevation_gain_m AS elevationGainM,eligible_decoupling_pct AS decouplingPct,
+      decoupling_pct AS historicalDecouplingPct,s.laps AS lapsJson
+    FROM activities a LEFT JOIN activity_streams s ON a.id=s.activity_id
+    WHERE ${localWeekSql} BETWEEN ? AND ? AND ${runningTypeSql}
+    ORDER BY start_date,id`).bind(first,last)
+    .all<Omit<ImportedActivity,'date'> & {date:string; lapsJson:string|null}>();
+  return results.map(({lapsJson,...row})=>({...row, date:new Date(row.date),laps: lapsJson ? JSON.parse(lapsJson) : undefined}));
 }
 
 export async function getActivity(db: D1Database, id: string): Promise<StoredActivity | null> {
@@ -1516,8 +1516,6 @@ export interface DailyCheckin {
   updatedAt: string;
 }
 
-export type DailyCheckinInput = Omit<DailyCheckin, 'version' | 'createdAt' | 'updatedAt'>;
-
 interface DailyCheckinRow {
   day: string;
   energy: number | null;
@@ -1569,82 +1567,6 @@ function rowToDailyCheckin(row: DailyCheckinRow): DailyCheckin {
 export async function getDailyCheckin(db: D1Database, day: string): Promise<DailyCheckin | null> {
   const row = await db.prepare('SELECT * FROM daily_checkins WHERE day=?1').bind(day).first<DailyCheckinRow>();
   return row ? rowToDailyCheckin(row) : null;
-}
-
-export async function getDailyCheckins(
-  db: D1Database,
-  opts: { from?: string; to?: string } = {},
-): Promise<DailyCheckin[]> {
-  const clauses: string[] = [];
-  const binds: string[] = [];
-  if (opts.from) {
-    binds.push(opts.from);
-    clauses.push(`day >= ?${binds.length}`);
-  }
-  if (opts.to) {
-    binds.push(opts.to);
-    clauses.push(`day <= ?${binds.length}`);
-  }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const result = await db
-    .prepare(`SELECT * FROM daily_checkins ${where} ORDER BY day ASC`)
-    .bind(...binds)
-    .all<DailyCheckinRow>();
-  return (result.results ?? []).map(rowToDailyCheckin);
-}
-
-export async function upsertDailyCheckin(db: D1Database, checkin: DailyCheckinInput): Promise<DailyCheckin> {
-  const now = new Date().toISOString();
-  await db
-    .prepare(
-      `INSERT INTO daily_checkins (
-         day, energy, leg_freshness, motivation, pain_level, general_fatigue, life_stress,
-         left_knee_pain, right_knee_pain, left_achilles_pain, right_achilles_pain,
-         pain_altered_gait, illness_suspected, sleep_quality, bodyweight_kg, note, source,
-         version, created_at, updated_at
-       ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,1,?18,?18)
-       ON CONFLICT(day) DO UPDATE SET
-         energy=excluded.energy, leg_freshness=excluded.leg_freshness,
-         motivation=excluded.motivation, pain_level=excluded.pain_level,
-         general_fatigue=excluded.general_fatigue,
-         life_stress=excluded.life_stress, left_knee_pain=excluded.left_knee_pain,
-         right_knee_pain=excluded.right_knee_pain, left_achilles_pain=excluded.left_achilles_pain,
-         right_achilles_pain=excluded.right_achilles_pain,
-         pain_altered_gait=excluded.pain_altered_gait, illness_suspected=excluded.illness_suspected,
-         sleep_quality=excluded.sleep_quality, bodyweight_kg=excluded.bodyweight_kg,
-         note=excluded.note, source=excluded.source,
-         version=daily_checkins.version+1, updated_at=excluded.updated_at`,
-    )
-    .bind(
-      checkin.day,
-      checkin.energy ?? null,
-      checkin.legFreshness ?? null,
-      checkin.motivation ?? null,
-      checkin.painLevel ?? null,
-      checkin.generalFatigue ?? null,
-      checkin.lifeStress ?? null,
-      checkin.leftKneePain ?? null,
-      checkin.rightKneePain ?? null,
-      checkin.leftAchillesPain ?? null,
-      checkin.rightAchillesPain ?? null,
-      checkin.painAlteredGait ? 1 : 0,
-      checkin.illnessSuspected ? 1 : 0,
-      checkin.sleepQuality ?? null,
-      checkin.bodyweightKg ?? null,
-      checkin.note,
-      checkin.source,
-      now,
-    )
-    .run();
-  const saved = await getDailyCheckin(db, checkin.day);
-  if (!saved) {
-    throw new Error(`Daily check-in ${checkin.day} was not saved.`);
-  }
-  return saved;
-}
-
-export async function deleteDailyCheckin(db: D1Database, day: string): Promise<void> {
-  await db.prepare('DELETE FROM daily_checkins WHERE day=?1').bind(day).run();
 }
 
 // --- Daily overnight-recovery observations ---------------------------------
@@ -1731,98 +1653,36 @@ function rowToDailyRecovery(row: DailyRecoveryRow): DailyRecovery {
   };
 }
 
-export async function getDailyRecovery(db: D1Database, day: string): Promise<DailyRecovery | null> {
-  const row = await db.prepare('SELECT * FROM daily_recovery WHERE day=?1').bind(day).first<DailyRecoveryRow>();
-  return row ? rowToDailyRecovery(row) : null;
-}
-
 export async function getDailyRecoveries(
-  db: D1Database,
-  opts: { from?: string; to?: string } = {},
+  db: D1Database, opts: {from?: string; to?: string} = {}, includeRaw = false,
 ): Promise<DailyRecovery[]> {
-  const clauses: string[] = [];
-  const binds: string[] = [];
-  if (opts.from) {
-    binds.push(opts.from);
-    clauses.push(`day >= ?${binds.length}`);
+  const bounds = [opts.from ?? '0001-01-01', opts.to ?? '9999-12-31'];
+  // Legacy rows remain intact. A later import supersedes only that provider's
+  // day. A different provider gets its own observation and baseline.
+  const [legacy, sources] = await db.batch([
+    db.prepare(`SELECT d.* FROM daily_recovery d WHERE day BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM recovery_sources r WHERE r.day=d.day AND r.source=d.source)`).bind(...bounds),
+    db.prepare(`SELECT r.id, r.updated_at,
+      ${includeRaw ? 'r.payload_json' : "json_remove(r.payload_json,'$.raw.googleHealthPoints')"} AS payload
+      FROM recovery_sources r JOIN (SELECT max(id) AS id FROM recovery_sources
+      WHERE day BETWEEN ? AND ? GROUP BY day,source) latest ON r.id=latest.id`).bind(...bounds),
+  ]);
+  const records = (legacy.results as unknown as DailyRecoveryRow[]).map(rowToDailyRecovery);
+  for (const row of sources.results as {payload:string; id:number; updated_at:string}[]) {
+    records.push({...JSON.parse(String(row.payload)), version:Number(row.id), createdAt:String(row.updated_at), updatedAt:String(row.updated_at)});
   }
-  if (opts.to) {
-    binds.push(opts.to);
-    clauses.push(`day <= ?${binds.length}`);
-  }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const result = await db
-    .prepare(`SELECT * FROM daily_recovery ${where} ORDER BY day ASC`)
-    .bind(...binds)
-    .all<DailyRecoveryRow>();
-  return (result.results ?? []).map(rowToDailyRecovery);
+  return records.sort((a,b)=>a.day.localeCompare(b.day) || a.source.localeCompare(b.source));
 }
 
-function dailyRecoveryStatement(db: D1Database, recovery: DailyRecoveryInput, now: string) {
-  const rawJson = recovery.raw && Object.keys(recovery.raw).length > 0 ? JSON.stringify(recovery.raw) : '{}';
-  return db
-    .prepare(
-      `INSERT INTO daily_recovery (
-         day, source, sleep_start, sleep_end, sleep_duration_min, time_in_bed_min, sleep_efficiency,
-         deep_sleep_min, rem_sleep_min, light_sleep_min, awake_min, sleep_score,
-         hrv_rmssd_ms, resting_hr_bpm, respiratory_rate, skin_temp_delta_c, spo2_avg, spo2_low,
-         overnight_stress, readiness_score, hrv_status, raw_json,
-         version, created_at, updated_at
-       ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,1,?23,?23)
-       ON CONFLICT(day) DO UPDATE SET
-         source=excluded.source, sleep_start=excluded.sleep_start, sleep_end=excluded.sleep_end,
-         sleep_duration_min=excluded.sleep_duration_min, time_in_bed_min=excluded.time_in_bed_min,
-         sleep_efficiency=excluded.sleep_efficiency, deep_sleep_min=excluded.deep_sleep_min,
-         rem_sleep_min=excluded.rem_sleep_min, light_sleep_min=excluded.light_sleep_min,
-         awake_min=excluded.awake_min, sleep_score=excluded.sleep_score,
-         hrv_rmssd_ms=excluded.hrv_rmssd_ms, resting_hr_bpm=excluded.resting_hr_bpm,
-         respiratory_rate=excluded.respiratory_rate, skin_temp_delta_c=excluded.skin_temp_delta_c,
-         spo2_avg=excluded.spo2_avg, spo2_low=excluded.spo2_low, overnight_stress=excluded.overnight_stress,
-         readiness_score=excluded.readiness_score, hrv_status=excluded.hrv_status, raw_json=excluded.raw_json,
-         version=daily_recovery.version+1, updated_at=excluded.updated_at`,
-    )
-    .bind(
-      recovery.day,
-      recovery.source || 'fitbit',
-      recovery.sleepStart ?? null,
-      recovery.sleepEnd ?? null,
-      recovery.sleepDurationMin ?? null,
-      recovery.timeInBedMin ?? null,
-      recovery.sleepEfficiency ?? null,
-      recovery.deepSleepMin ?? null,
-      recovery.remSleepMin ?? null,
-      recovery.lightSleepMin ?? null,
-      recovery.awakeMin ?? null,
-      recovery.sleepScore ?? null,
-      recovery.hrvRmssdMs ?? null,
-      recovery.restingHrBpm ?? null,
-      recovery.respiratoryRate ?? null,
-      recovery.skinTempDeltaC ?? null,
-      recovery.spo2Avg ?? null,
-      recovery.spo2Low ?? null,
-      recovery.overnightStress ?? null,
-      recovery.readinessScore ?? null,
-      recovery.hrvStatus ?? null,
-      rawJson,
-      now,
-    );
-}
-
-export async function upsertDailyRecoveries(
-  db: D1Database,
-  recoveries: DailyRecoveryInput[],
-  replace = false,
-): Promise<void> {
+export async function upsertDailyRecoveries(db: D1Database, recoveries: DailyRecoveryInput[]): Promise<void> {
   const now = new Date().toISOString();
-  const statements = recoveries.map((recovery) => dailyRecoveryStatement(db, recovery, now));
-  if (replace) statements.unshift(db.prepare('DELETE FROM daily_recovery'));
-  if (statements.length === 0) return;
-  // One D1 round trip avoids per-day write/read overhead; replacement is atomic.
-  await db.batch(statements);
-}
-
-export async function deleteDailyRecovery(db: D1Database, day: string): Promise<void> {
-  await db.prepare('DELETE FROM daily_recovery WHERE day=?1').bind(day).run();
+  // One transaction and no writes on identical polls. Compare the latest
+  // revision so even a sequence A -> B -> A records both changes.
+  const statements = recoveries.map(record => db.prepare(`INSERT INTO recovery_sources(day,source,payload_json,updated_at)
+    SELECT ?1,?2,?3,?4 WHERE ?3 IS NOT (SELECT payload_json FROM recovery_sources
+      WHERE day=?1 AND source=?2 ORDER BY id DESC LIMIT 1)`)
+    .bind(record.day,record.source,JSON.stringify(record),now));
+  if (statements.length) await db.batch(statements);
 }
 
 export type SessionFeel = 'easier' | 'as_expected' | 'harder';
@@ -2550,11 +2410,11 @@ export async function getGymSessions(
   const binds: string[] = [];
   if (opts.from) {
     binds.push(opts.from);
-    clauses.push(`start_date >= ?${binds.length}`);
+    clauses.push(`coalesce(nullif(start_date_local,''),start_date) >= ?${binds.length}`);
   }
   if (opts.to) {
     binds.push(opts.to);
-    clauses.push(`start_date <= ?${binds.length}`);
+    clauses.push(`coalesce(nullif(start_date_local,''),start_date) <= ?${binds.length}`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const result = await db
@@ -2604,7 +2464,7 @@ export async function getActivitiesNeedingStreams(db: D1Database, limit: number)
   const result = await db
     .prepare(
       `SELECT * FROM activities
-       WHERE has_streams = 0 AND summary_polyline IS NOT NULL AND summary_polyline != ''
+       WHERE id NOT LIKE 'garmin-%' AND has_streams = 0 AND summary_polyline IS NOT NULL AND summary_polyline != ''
        ORDER BY start_date DESC LIMIT ?1`,
     )
     .bind(limit)
@@ -2618,14 +2478,14 @@ export async function saveStreams(
   streams: ActivityStreams,
   decouplingPct: number | undefined,
 ): Promise<void> {
-  const pointCount = streams.latlng?.length ?? streams.timeSec?.length ?? 0;
+  const pointCount = streams.timeSec?.length ?? streams.latlng?.length ?? 0;
   await db.batch([
     db
       .prepare(
         `INSERT INTO activity_streams (activity_id, latlng, time_s, heartrate, cadence, power, velocity, altitude, distance_m, laps, point_count, fetched_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
          ON CONFLICT(activity_id) DO UPDATE SET
-           latlng=excluded.latlng, time_s=excluded.time_s, heartrate=excluded.heartrate, cadence=excluded.cadence,
+           latlng=COALESCE(excluded.latlng,activity_streams.latlng), time_s=excluded.time_s, heartrate=excluded.heartrate, cadence=excluded.cadence,
            power=excluded.power, velocity=excluded.velocity, altitude=excluded.altitude, distance_m=excluded.distance_m,
            laps=COALESCE(excluded.laps, activity_streams.laps),
            point_count=excluded.point_count, fetched_at=excluded.fetched_at`,
@@ -2645,7 +2505,7 @@ export async function saveStreams(
         new Date().toISOString(),
       ),
     db
-      .prepare('UPDATE activities SET has_streams = 1, decoupling_pct = ?2, updated_at = ?3 WHERE id = ?1')
+      .prepare('UPDATE activities SET has_streams = 1, eligible_decoupling_pct = ?2, updated_at = ?3 WHERE id = ?1')
       .bind(activityId, decouplingPct ?? null, new Date().toISOString()),
   ]);
   const activity = await getActivity(db, activityId);
@@ -2737,41 +2597,6 @@ export async function getStreams(db: D1Database, activityId: string): Promise<Ac
   };
 }
 
-export async function replaceWeeklyFeatures(db: D1Database, weeks: WeeklyRunBlock[]): Promise<void> {
-  const now = new Date().toISOString();
-  const statements = [
-    db.prepare('DELETE FROM weekly_features'),
-    ...weeks.map((week) =>
-      db
-        .prepare('INSERT INTO weekly_features (week_start, year, data, computed_at) VALUES (?1,?2,?3,?4)')
-        .bind(week.weekStart, week.year, JSON.stringify(week), now),
-    ),
-  ];
-  await db.batch(statements);
-}
-
-export async function getWeeklyFeatures(
-  db: D1Database,
-  opts: { from?: string; to?: string } = {},
-): Promise<WeeklyRunBlock[]> {
-  const clauses: string[] = [];
-  const binds: string[] = [];
-  if (opts.from) {
-    binds.push(opts.from);
-    clauses.push(`week_start >= ?${binds.length}`);
-  }
-  if (opts.to) {
-    binds.push(opts.to);
-    clauses.push(`week_start <= ?${binds.length}`);
-  }
-  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const result = await db
-    .prepare(`SELECT data FROM weekly_features ${where} ORDER BY week_start ASC`)
-    .bind(...binds)
-    .all<{ data: string }>();
-  return (result.results ?? []).map((row) => JSON.parse(row.data) as WeeklyRunBlock);
-}
-
 export async function getSyncState(db: D1Database): Promise<SyncStateRow> {
   const row = await db.prepare('SELECT * FROM sync_state WHERE id = 1').first<SyncStateRow>();
   return (
@@ -2802,7 +2627,7 @@ export async function getCounts(db: D1Database): Promise<{ activities: number; s
   const [activities, streamed, weeks] = await db.batch<{ n: number }>([
     db.prepare('SELECT COUNT(*) AS n FROM activities'),
     db.prepare('SELECT COUNT(*) AS n FROM activities WHERE has_streams = 1'),
-    db.prepare('SELECT COUNT(*) AS n FROM weekly_features'),
+    db.prepare(`SELECT COUNT(DISTINCT ${localWeekSql}) AS n FROM activities WHERE ${runningTypeSql}`),
   ]);
   return {
     activities: activities.results?.[0]?.n ?? 0,

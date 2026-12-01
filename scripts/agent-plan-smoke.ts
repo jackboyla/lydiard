@@ -61,18 +61,11 @@ expectInputError({
 const document = buildOpenApiDocument('https://example.test') as {
   info: { version: string };
   paths: Record<string, Record<string, Record<string, unknown>>>;
-  components: { schemas: Record<string, Record<string, unknown>> };
 };
-const publish = document.paths['/api/agent/plans']?.post;
-assert(document.info.version === '3.0.0', 'OpenAPI version was not advanced');
-assert(Boolean(document.paths['/api/agent/expert-wisdom']?.get), 'expert-wisdom operation is missing');
-assert(Boolean(document.paths['/api/agent/planned-sessions']?.get), 'detailed planned-sessions operation is missing');
-assert(Boolean(publish), 'publish-plan operation is missing');
-assert(publish['x-openai-isConsequential'] === true, 'publish-plan operation must be consequential');
-assert(
-  (document.components.schemas.AgentPlanPublishRequest.properties as Record<string, { maximum?: number }>).numberOfWeeks.maximum === 12,
-  'OpenAPI plan horizon must match runtime validation',
-);
+assert(document.info.version === '4.0.0', 'Unexpected evidence API version');
+assert(Boolean(document.paths['/api/agent/forensic-dataset']?.get), 'Manifest operation is missing');
+assert(Boolean(document.paths['/api/agent/activities/{id}/workout']?.get), 'Lap analysis operation is missing');
+assert(Object.values(document.paths).every(path => Object.keys(path).every(method => method === 'get')), 'Agent schema must be read only');
 const bareObjects: string[] = [];
 visit(document, '$', (node, path) => {
   if (node.type === 'object' && (!node.properties || typeof node.properties !== 'object')) bareObjects.push(path);
@@ -84,7 +77,6 @@ console.log(JSON.stringify({
   detailedSteps: parsed.sessions[0].workoutSteps.length,
   expertSources: parsed.expertSources,
   openApiVersion: document.info.version,
-  consequential: publish['x-openai-isConsequential'],
 }, null, 2));
 
 function expectInputError(value: unknown, message: string): void {

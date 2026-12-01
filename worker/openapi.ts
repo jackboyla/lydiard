@@ -1,946 +1,468 @@
-// OpenAPI 3.1 document describing the agent endpoints, so ChatGPT can import it
-// as a Custom GPT Action (or a Scheduled Task can be pointed at it). Bearer-key
-// secured. The server URL is derived from the incoming request origin.
-//
-// Response schemas are fully specified (every object has `properties`) because
-// the ChatGPT Action importer rejects bare `type: object` schemas.
-
-export function buildOpenApiDocument(origin: string): unknown {
-  const str = { type: 'string' };
-  const num = { type: 'number' };
-  const int = { type: 'integer' };
-  const bool = { type: 'boolean' };
-
-  const dateParam = (name: string, description: string) => ({
-    name,
-    in: 'query',
-    required: false,
-    schema: { type: 'string', format: 'date', example: '2026-05-01' },
-    description,
-  });
-
-  const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
-
-  const activityProperties = {
-    id: str,
-    name: str,
-    sportType: str,
-    startDate: str,
-    startDateLocal: str,
-    distanceKm: num,
-    movingTimeSec: num,
-    elapsedTimeSec: num,
-    averageHeartRate: num,
-    maxHeartRate: num,
-    averageCadenceSpm: num,
-    elevationGainM: num,
-    relativeEffort: num,
-    averageWatts: num,
-    averageSpeed: num,
-    hasStreams: bool,
-    decouplingPct: num,
-    activityNote: str,
-  };
-
-  const schemas = {
-    PlanContext: {
-      type: 'object',
-      description: 'One-call bundle for injury-risk assessment and 1–3 week planning.',
-      properties: {
-        generatedAt: str,
-        athlete: { type: 'object', properties: { name: str } },
-        range: { type: 'object', properties: { from: str, to: str, weeks: int } },
-        current: {
-          type: 'object',
-          description: 'Latest analyzed week (null if no data yet).',
-          properties: {
-            weekStart: str,
-            label: str,
-            riskScore: num,
-            severity: str,
-            stateLabel: str,
-            summary: str,
-            recommendation: str,
-            topIndicators: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: str,
-                  label: str,
-                  valueLabel: str,
-                  baselineLabel: str,
-                  deltaLabel: str,
-                  score: num,
-                  severity: str,
-                  detail: str,
-                },
-              },
-            },
-          },
-        },
-        loadStatus: {
-          type: 'object',
-          properties: { acuteLoad: num, chronicLoad: num, acRatio: num, interpretation: str },
-        },
-        summary: {
-          type: 'object',
-          properties: {
-            totalDistanceKm: num,
-            totalDurationHours: num,
-            weeks: int,
-            avgWeeklyKm: num,
-            longestRunKm: num,
-            avgTrainingLoad: num,
-          },
-        },
-        weeklyTrend: { type: 'array', items: ref('WeekTrend') },
-        indicatorGuide: {
-          type: 'object',
-          properties: { stride: str, decoupling: str, easyPace: str, threshold: str, load: str, recovery: str },
-        },
-        instructions: str,
-      },
-    },
-    WeekTrend: {
-      type: 'object',
-      properties: {
-        weekStart: str,
-        label: str,
-        distanceKm: num,
-        durationHours: num,
-        trainingLoad: num,
-        acRatio: num,
-        easyPaceSecPerKm: num,
-        thresholdPaceSecPerKm: num,
-        hrPaceDecouplingPct: num,
-        strideLengthCm: num,
-        cadenceSpm: num,
-        hrvMs: num,
-        sleepHours: num,
-        qualitySessions: num,
-        longRunKm: num,
-        riskScore: num,
-        severity: str,
-        streamsBacked: bool,
-      },
-    },
-    WeeklyRunBlock: {
-      type: 'object',
-      properties: {
-        weekStart: str,
-        label: str,
-        year: int,
-        distanceKm: num,
-        durationHours: num,
-        trainingLoad: num,
-        chronicLoad: num,
-        acuteLoad: num,
-        acRatio: num,
-        easyPaceSecPerKm: num,
-        easyHeartRate: num,
-        thresholdPaceSecPerKm: num,
-        strideLengthCm: num,
-        cadenceSpm: num,
-        hrPaceDecouplingPct: num,
-        hrvMs: num,
-        sleepHours: num,
-        elevationGainM: num,
-        qualitySessions: num,
-        longRunKm: num,
-      },
-    },
-    Indicator: {
-      type: 'object',
-      properties: {
-        id: str,
-        label: str,
-        unit: str,
-        current: num,
-        baseline: num,
-        deltaPct: num,
-        score: num,
-        severity: str,
-        valueLabel: str,
-        baselineLabel: str,
-        deltaLabel: str,
-        detail: str,
-      },
-    },
-    WeeklyAnalysis: {
-      type: 'object',
-      properties: {
-        week: ref('WeeklyRunBlock'),
-        riskScore: num,
-        severity: str,
-        stateLabel: str,
-        summary: str,
-        recommendation: str,
-        indicators: { type: 'array', items: ref('Indicator') },
-      },
-    },
-    RecoveryObservation: {
-      type: 'object',
-      description: 'Raw nightly recovery observation as ingested (metrics vary by device).',
-      properties: {
-        day: str,
-        source: str,
-        sleepStart: str,
-        sleepEnd: str,
-        sleepDurationMin: num,
-        timeInBedMin: num,
-        sleepEfficiency: num,
-        deepSleepMin: num,
-        remSleepMin: num,
-        lightSleepMin: num,
-        awakeMin: num,
-        sleepScore: num,
-        hrvRmssdMs: num,
-        restingHrBpm: num,
-        respiratoryRate: num,
-        skinTempDeltaC: num,
-        spo2Avg: num,
-        spo2Low: num,
-        overnightStress: num,
-        readinessScore: num,
-        hrvStatus: str,
-      },
-    },
-    HrvTrend: {
-      type: 'object',
-      description: 'Seven-day mean overnight RMSSD versus the preceding 84 days from the same source. Range is the personal mean ± half a sample standard deviation.',
-      properties: {
-        asOf: str, source: str, acuteNights: int, baselineNights: int,
-        status: { type: 'string', enum: ['insufficient', 'below_range', 'below_midpoint', 'at_or_above_midpoint'] },
-        acuteMs: num, midpointMs: num, lowerMs: num, upperMs: num,
-      },
-    },
-    RecoveryDaily: {
-      type: 'object',
-      description: 'One night: raw observation plus state derived against the runner\'s own rolling baseline.',
-      properties: {
-        day: str,
-        state: {
-          type: 'string',
-          enum: ['recovered', 'normal', 'slightly_suppressed', 'suppressed', 'high_stress'],
-          description: 'Actionable latent recovery state (single bad nights held back; persistence escalates).',
-        },
-        acuteState: { type: 'string', description: 'Same-night severity before multi-day smoothing.' },
-        confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
-        abnormalSignalCount: int,
-        strongSignalCount: int,
-        illnessPattern: bool,
-        suppressedStreak: int,
-        readinessCrossCheck: { type: 'string', enum: ['agree', 'disagree', 'unknown'] },
-        baselines: {
-          type: 'object',
-          properties: {
-            hrvMs: num,
-            restingHrBpm: num,
-            skinTempDeltaC: num,
-            respiratoryRate: num,
-            sleepDurationMin: num,
-            nights: int,
-          },
-        },
-        deviations: {
-          type: 'object',
-          properties: {
-            hrvVsBaselinePct: num,
-            rhrVsBaselineBpm: num,
-            skinTempZscore: num,
-            respRateZscore: num,
-            sleepDebt7dMin: num,
-          },
-        },
-        signals: {
-          type: 'object',
-          description: 'Per-signal status: normal | mild | strong | unknown.',
-          properties: { hrv: str, restingHr: str, skinTemp: str, respiration: str, spo2: str, sleep: str },
-        },
-        reasons: { type: 'array', items: str },
-        interpretation: str,
-        observation: ref('RecoveryObservation'),
-      },
-    },
-    DailyRecoveryContext: {
-      type: 'object',
-      description: 'Objective overnight-recovery layer, personal-baseline normalized.',
-      properties: {
-        generatedAt: str,
-        asOf: str,
-        range: { type: 'object', properties: { from: str, to: str, days: int } },
-        summary: {
-          type: 'object',
-          description: 'As-of latest-in-window recovery state for planning.',
-          properties: {
-            hrvTrend: ref('HrvTrend'),
-            asOf: str,
-            state: {
-              type: 'string',
-              enum: ['recovered', 'normal', 'slightly_suppressed', 'suppressed', 'high_stress'],
-            },
-            confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
-            suppressedStreak: int,
-            systemicIllnessSignal: bool,
-            readinessCrossCheck: { type: 'string', enum: ['agree', 'disagree', 'unknown'] },
-            reasons: { type: 'array', items: str },
-            interpretation: str,
-            trend: {
-              type: 'array',
-              description: 'Latest-first {day, state} for a compact recent trend.',
-              items: { type: 'object', properties: { day: str, state: str } },
-            },
-          },
-        },
-        records: { type: 'array', items: ref('RecoveryDaily') },
-        instructions: str,
-      },
-    },
-    Activity: {
-      type: 'object',
-      properties: activityProperties,
-    },
-    ActivityLap: {
-      type: 'object',
-      description: 'One device-recorded lap. Distance and duration preserve the original lap boundary; optional metrics are omitted when the device did not provide them.',
-      properties: {
-        index: int,
-        distanceM: num,
-        durationSec: num,
-        elapsedSec: num,
-        averageHeartRate: num,
-        maxHeartRate: num,
-        averagePower: num,
-        maxPower: num,
-        averageSpeedMps: num,
-      },
-    },
-    ActivityDetail: {
-      type: 'object',
-      description: 'One activity plus compact device-recorded lap summaries. This response never invents or derives interval boundaries.',
-      properties: {
-        ...activityProperties,
-        lapDataStatus: {
-          type: 'string',
-          enum: ['recorded', 'unavailable'],
-          description: '`recorded` means laps came from the source device; `unavailable` means no recorded lap data is stored.',
-        },
-        laps: {
-          type: 'array',
-          description: 'Device-recorded laps in source order. Empty when lapDataStatus is unavailable.',
-          items: ref('ActivityLap'),
-        },
-      },
-    },
-    ErrorResponse: {
-      type: 'object',
-      properties: { error: str },
-    },
-    WeeksResponse: {
-      type: 'object',
-      properties: { weeks: { type: 'array', items: ref('WeeklyRunBlock') } },
-    },
-    ActivitiesResponse: {
-      type: 'object',
-      properties: { activities: { type: 'array', items: ref('Activity') } },
-    },
-    ExpertWisdomSource: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', enum: ['scullion', 'magness'] },
-        title: str,
-        filename: str,
-        content: str,
-        characters: int,
-      },
-      required: ['id', 'title', 'filename', 'content', 'characters'],
-    },
-    ExpertWisdomResponse: {
-      type: 'object',
-      description: 'The version-controlled coaching-wisdom files available to the planning GPT.',
-      properties: {
-        generatedAt: str,
-        sources: { type: 'array', items: ref('ExpertWisdomSource') },
-        instructions: str,
-      },
-      required: ['generatedAt', 'sources', 'instructions'],
-    },
-    NumericRange: {
-      type: 'object',
-      properties: { low: num, high: num },
-      required: ['low', 'high'],
-    },
-    PaceRange: {
-      type: 'object',
-      description: 'Fast and slow pace boundaries in seconds per kilometre; fast must be no greater than slow.',
-      properties: { fastSecPerKm: num, slowSecPerKm: num },
-      required: ['fastSecPerKm', 'slowSecPerKm'],
-    },
-    AgentPlanTargets: {
-      type: 'object',
-      description: 'Use only evidence-supported controls. Leave unsupported ranges absent rather than inventing precision.',
-      properties: {
-        powerWatts: ref('NumericRange'),
-        powerPctCriticalPower: ref('NumericRange'),
-        heartRateBpm: ref('NumericRange'),
-        heartRateCeiling: num,
-        paceSecPerKm: ref('PaceRange'),
-      },
-    },
-    AgentWorkoutStep: {
-      type: 'object',
-      description: 'One ordered execution step. The note should include effort cues, recoveries, terrain, and stop rules relevant to the step.',
-      properties: {
-        kind: { type: 'string', enum: ['warmup', 'continuous', 'repetitions', 'recovery', 'strides', 'cooldown'] },
-        durationMin: { type: 'number', minimum: 0, maximum: 600 },
-        count: { type: 'integer', minimum: 1, maximum: 100 },
-        repetitionDurationSec: { type: 'number', minimum: 1, maximum: 21600 },
-        recoveryDurationSec: { type: 'number', minimum: 0, maximum: 3600 },
-        distanceM: { type: 'number', minimum: 1, maximum: 100000 },
-        note: { type: 'string', maxLength: 1200 },
-      },
-      required: ['kind', 'note'],
-    },
-    AgentPlanSessionInput: {
-      type: 'object',
-      description: 'A detailed dated session to render in Plan, including execution, intent, fallback, evidence, and adaptation rules.',
-      properties: {
-        plannedDate: { type: 'string', format: 'date' },
-        title: { type: 'string', maxLength: 160 },
-        sessionType: {
-          type: 'string',
-          enum: ['rest', 'strength', 'recovery', 'aerobic', 'medium_long', 'long_aerobic', 'steady', 'strides', 'hill_sprints', 'hill_circuit', 'threshold', 'vo2', 'race_specific', 'coordination'],
-        },
-        trainingPhase: {
-          type: 'string',
-          enum: ['aerobic_conditioning', 'hill_resistance', 'anaerobic_development', 'coordination', 'recovery_regeneration'],
-        },
-        priority: { type: 'string', enum: ['key', 'supporting', 'optional'] },
-        plannedDurationMin: { type: 'number', minimum: 0, maximum: 600 },
-        plannedDistanceKm: { type: 'number', minimum: 0, maximum: 200 },
-        targets: ref('AgentPlanTargets'),
-        workoutSteps: { type: 'array', maxItems: 20, items: ref('AgentWorkoutStep') },
-        purpose: { type: 'string', maxLength: 2000 },
-        fallbackPlan: { type: 'string', maxLength: 2000 },
-        coachReasoning: { type: 'string', maxLength: 3000 },
-        adaptationGuidance: { type: 'string', maxLength: 2000 },
-      },
-      required: [
-        'plannedDate', 'title', 'sessionType', 'trainingPhase', 'priority', 'plannedDurationMin', 'targets',
-        'workoutSteps', 'purpose', 'fallbackPlan', 'coachReasoning', 'adaptationGuidance',
-      ],
-    },
-    AgentPlanPublishRequest: {
-      type: 'object',
-      description: 'The complete plan agreed in conversation. Publishing replaces only overlapping active future sessions.',
-      properties: {
-        requestId: { type: 'string', maxLength: 200 },
-        expectedProfileVersion: { type: 'integer', minimum: 1 },
-        contextGeneratedAt: { type: 'string', format: 'date-time' },
-        title: { type: 'string', maxLength: 160 },
-        goal: { type: 'string', maxLength: 1000 },
-        summary: { type: 'string', maxLength: 3000 },
-        startDate: { type: 'string', format: 'date' },
-        numberOfWeeks: { type: 'integer', minimum: 1, maximum: 12 },
-        expertSources: {
-          type: 'array',
-          minItems: 1,
-          uniqueItems: true,
-          items: { type: 'string', enum: ['scullion', 'magness'] },
-        },
-        sessions: { type: 'array', minItems: 1, maxItems: 168, items: ref('AgentPlanSessionInput') },
-      },
-      required: [
-        'requestId', 'expectedProfileVersion', 'title', 'goal', 'summary', 'startDate', 'numberOfWeeks',
-        'expertSources', 'sessions',
-      ],
-    },
-    PlannedSession: {
-      type: 'object',
-      properties: {
-        id: str,
-        plannedDate: str,
-        sequence: int,
-        title: str,
-        sessionType: str,
-        trainingPhase: str,
-        priority: str,
-        plannedDurationSec: num,
-        plannedDistanceKm: num,
-        targetPowerLowW: num,
-        targetPowerHighW: num,
-        targetPowerLowPctCp: num,
-        targetPowerHighPctCp: num,
-        targetHrLow: num,
-        targetHrHigh: num,
-        targetHrCeiling: num,
-        targetGapLowSecPerKm: num,
-        targetGapHighSecPerKm: num,
-        workoutStructure: {
-          type: 'object',
-          properties: {
-            components: { type: 'array', items: ref('AgentWorkoutStep') },
-            adaptationGuidance: str,
-          },
-        },
-        purpose: str,
-        fallbackPlan: str,
-        coachReasoning: str,
-        status: str,
-        source: str,
-        coachDecisionId: str,
-        revision: int,
-      },
-    },
-    CompactPlannedSession: {
-      type: 'object',
-      description: 'A compact future-session summary. Use getPlannedSessions for exact workout steps in a specific week.',
-      properties: {
-        id: str,
-        plannedDate: str,
-        sequence: int,
-        title: str,
-        sessionType: str,
-        trainingPhase: str,
-        priority: str,
-        plannedDurationSec: num,
-        plannedDistanceKm: num,
-        targetPowerLowW: num,
-        targetPowerHighW: num,
-        targetPowerLowPctCp: num,
-        targetPowerHighPctCp: num,
-        targetHrLow: num,
-        targetHrHigh: num,
-        targetHrCeiling: num,
-        targetGapLowSecPerKm: num,
-        targetGapHighSecPerKm: num,
-        purpose: str,
-        fallbackPlan: str,
-        coachReasoning: str,
-        status: str,
-        source: str,
-        revision: int,
-      },
-    },
-    PlannedSessionsResponse: {
-      type: 'object',
-      properties: {
-        from: str,
-        to: str,
-        sessions: { type: 'array', items: ref('PlannedSession') },
-      },
-      required: ['from', 'to', 'sessions'],
-    },
-    PublishedPlanSession: {
-      type: 'object',
-      properties: { id: str, plannedDate: str, title: str, status: str, revision: int },
-      required: ['id', 'plannedDate', 'title', 'status', 'revision'],
-    },
-    AgentPlanPublishResponse: {
-      type: 'object',
-      properties: {
-        planId: str,
-        status: str,
-        startDate: str,
-        endDate: str,
-        numberOfWeeks: int,
-        sessions: { type: 'array', items: ref('PublishedPlanSession') },
-        supersededSessionIds: { type: 'array', items: str },
-        idempotent: bool,
-      },
-      required: ['planId', 'status', 'startDate', 'endDate', 'numberOfWeeks', 'sessions', 'supersededSessionIds', 'idempotent'],
-    },
-    CoachContext: {
-      type: 'object',
-      description: 'Deterministic stateful-coach context, including physiology, future sessions, recent responses, and pending decisions.',
-      properties: {
-        generatedAt: str,
-        asOf: str,
-        policyVersion: str,
-        goals: {
-          type: 'object',
-          properties: {
-            firstMilestone: { type: 'object', properties: { distance: str, targetSeconds: int, target: str } },
-            laterMilestone: { type: 'object', properties: { distance: str, targetSeconds: int, target: str } },
-          },
-        },
-        profile: {
-          type: 'object',
-          properties: {
-            primaryGoal: str,
-            secondaryGoal: str,
-            currentPhase: str,
-            goal5kSeconds: int,
-            goal10kSeconds: int,
-            targetRaceDate: str,
-            sustainableWeeklyDurationMin: int,
-            targetWeeklyDurationMin: int,
-            longRunToleranceMin: int,
-            maxQualitySessions: int,
-            strengthSessionsTarget: int,
-            constraints: {
-              type: 'object',
-              properties: {
-                runningDaysPerWeek: int,
-                kneeHistory: bool,
-                achillesHistory: bool,
-                allowControlledSteadyInBase: bool,
-                scullionGoal: {
-                  type: 'object',
-                  properties: { distanceKm: num, timeSeconds: int, targetDate: str },
-                },
-              },
-            },
-            version: int,
-            policyVersion: str,
-          },
-        },
-        physiology: {
-          type: 'object',
-          properties: {
-            asOf: str,
-            criticalSpeed: { type: 'object', properties: { estimate: num, low: num, high: num, confidence: str } },
-            platformCriticalPower: { type: 'object', properties: { estimate: num, low: num, high: num, confidence: str } },
-            canonicalCriticalPower: { type: 'object', properties: { watts: num, effectiveFrom: str, source: str, confidence: str } },
-            lt1HeartRate: { type: 'object', properties: { low: num, high: num, confidence: str } },
-            lt2HeartRate: { type: 'object', properties: { low: num, high: num, confidence: str } },
-            zones: { type: 'array', items: { type: 'object', properties: { name: str, label: str, domain: str, control: str } } },
-            calibration: {
-              type: 'object',
-              properties: {
-                policyVersion: str,
-                status: str,
-                reviewedAt: str,
-                nextReviewAt: str,
-                trigger: str,
-                newActivityCount: int,
-                minimumActivitiesForScheduledReview: int,
-                changes: { type: 'array', items: str },
-                explanation: str,
-              },
-            },
-            raceEquivalents: {
-              type: 'array',
-              items: { type: 'object', properties: { label: str, distanceM: num, predictedSec: num, paceSecPerKm: num, confidence: str, caveat: str } },
-            },
-            limitations: { type: 'array', items: str },
-          },
-        },
-        backgroundLoad: {
-          type: 'object',
-          properties: { sevenDayStress: num, fortyTwoDayStress: num, stressBalance: num, sevenDayHardStress: num, explanation: str },
-        },
-        observedState: {
-          type: 'object',
-          properties: {
-            state: str,
-            reasons: { type: 'array', items: str },
-            maxRecentPain: num,
-            alteredGait: bool,
-            recoveryState: str,
-            recoverySuppressedDays: int,
-            systemicIllnessSignal: bool,
-          },
-        },
-        recovery: {
-          type: 'object',
-          description: 'Objective overnight-recovery layer, personal-baseline normalized. Distinguishes local musculoskeletal load from systemic fatigue / illness.',
-          properties: {
-            summary: {
-              type: 'object',
-              properties: {
-                hrvTrend: ref('HrvTrend'),
-                asOf: str,
-                state: str,
-                confidence: str,
-                suppressedStreak: int,
-                systemicIllnessSignal: bool,
-                readinessCrossCheck: str,
-                interpretation: str,
-                reasons: { type: 'array', items: str },
-                trend: { type: 'array', items: { type: 'object', properties: { day: str, state: str } } },
-              },
-            },
-            recent: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  day: str,
-                  state: str,
-                  confidence: str,
-                  illnessPattern: bool,
-                  readinessCrossCheck: str,
-                  deviations: {
-                    type: 'object',
-                    properties: { hrvVsBaselinePct: num, rhrVsBaselineBpm: num, skinTempZscore: num, respRateZscore: num, sleepDebt7dMin: num },
-                  },
-                  reasons: { type: 'array', items: str },
-                },
-              },
-            },
-          },
-        },
-        currentWeek: {
-          type: 'object',
-          properties: { weekStart: str, weekEnd: str, accepted: bool, pendingProposal: bool },
-        },
-        upcomingPlan: {
-          type: 'object',
-          properties: {
-            from: str,
-            to: str,
-            sessions: { type: 'array', items: ref('CompactPlannedSession') },
-            proposedDecisionIds: { type: 'array', items: str },
-            acceptedDecisionIds: { type: 'array', items: str },
-          },
-        },
-        recentWeeks: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              weekStart: str,
-              runningMinutes: num,
-              distanceKm: num,
-              stress: num,
-              hardStress: num,
-              longRunMinutes: num,
-              absorbed: bool,
-              emergencyReduction: bool,
-            },
-          },
-        },
-        recentRuns: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: str,
-              name: str,
-              startDate: str,
-              startDateLocal: str,
-              distanceKm: num,
-              movingTimeSec: num,
-              averageHeartRate: num,
-              averageWatts: num,
-              verdict: str,
-              response: {
-                type: 'object',
-                properties: {
-                  externalStress: {
-                    type: 'object',
-                    properties: { source: str, totalStress: num, hardStress: num, intensityFactor: num, reliability: str, explanation: str },
-                  },
-                  heartRateCost: {
-                    type: 'object',
-                    properties: { observedHeartRate: num, expectedHeartRate: num, residualBpm: num, status: str, confidence: str, explanation: str },
-                  },
-                  warnings: { type: 'array', items: str },
-                },
-              },
-            },
-          },
-        },
-        powerDuration: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: { durationSec: int, watts: num, activityId: str, activityDate: str, ageDays: num, freshness: str },
-          },
-        },
-        recentDecisions: { type: 'array', items: { type: 'object', properties: { id: str, decisionType: str, status: str, summary: str, reasoning: str } } },
-        limitations: { type: 'array', items: str },
-        instructions: str,
-      },
-    },
-    SyncAccepted: {
-      type: 'object',
-      properties: { ok: bool, message: str },
-    },
-  };
-
-  const jsonResponse = (description: string, schemaName: string) => ({
-    description,
-    content: { 'application/json': { schema: ref(schemaName) } },
-  });
-
+type Schema = Record<string, unknown>;
+const string = { type: 'string' },
+  number = { type: 'number' },
+  nullableNumber = { type: ['number', 'null'] };
+const object = (properties: Record<string, Schema>): Schema => ({ type: 'object', properties });
+const array = (items: Schema): Schema => ({ type: 'array', items });
+const textArray = array(string),
+  date = { type: 'string', format: 'date' };
+const row = object({});
+const cursor = { type: ['string', 'null'] };
+const paged = (record: Schema) => object({ records: array(record), nextCursor: cursor });
+const lap = object({
+  index: number,
+  distanceM: number,
+  durationSec: number,
+  elapsedSec: number,
+  averagePower: nullableNumber,
+  maxPower: nullableNumber,
+  averageHeartRate: nullableNumber,
+  maxHeartRate: nullableNumber,
+  averageSpeedMps: nullableNumber,
+  role: string,
+  startSec: nullableNumber,
+  endSec: nullableNumber,
+  paceSecPerKm: nullableNumber,
+  averageGradePct: nullableNumber,
+  elevationGainM: nullableNumber,
+  elevationLossM: nullableNumber,
+  averageCadenceSpm: nullableNumber,
+  changeFromFirstPct: nullableNumber,
+});
+const source = object({ sha256: string, kind: string, byteCount: number, importedAt: string });
+const activity = object({
+  id: string,
+  name: string,
+  start_date: string,
+  start_date_local: string,
+  sport_type: string,
+  distance_km: nullableNumber,
+  moving_time_s: nullableNumber,
+  average_heartrate: nullableNumber,
+  average_watts: nullableNumber,
+  classification: string,
+  intent: { type: ['string', 'null'] },
+  channels: textArray,
+  missingChannels: textArray,
+  lapCount: number,
+  warnings: textArray,
+});
+const history = object({
+  id: string,
+  day: date,
+  distanceM: number,
+  seconds: number,
+  source: string,
+  activityId: { type: ['string', 'null'] },
+  confirmedAt: string,
+});
+const checkin = object({
+  day: date,
+  precedingActivityId: { type: ['string', 'null'] },
+  note: string,
+  generalFatigue: nullableNumber,
+  energy: nullableNumber,
+  legFreshness: nullableNumber,
+  muscleSoreness: nullableNumber,
+  sleepQuality: nullableNumber,
+});
+const recovery = object({
+  day: date,
+  source: string,
+  restingHrBpm: nullableNumber,
+  hrvRmssdMs: nullableNumber,
+  sleepDurationMin: nullableNumber,
+  quality: row,
+  baseline: row,
+});
+const activityFilters = [
+  'type',
+  'intent',
+  'minDurationSec',
+  'maxDurationSec',
+  'minDistanceKm',
+  'maxDistanceKm',
+  'minHr',
+  'maxHr',
+  'minWatts',
+  'maxWatts',
+  'sensor',
+  'classification',
+];
+const historyParams = ['from', 'to', 'cursor', 'limit'];
+interface Operation {
+  path: string;
+  id: string;
+  summary: string;
+  params: string[];
+  schema: Schema;
+  max?: number;
+}
+const operations: Operation[] = [
+  {
+    path: 'forensic-dataset',
+    id: 'getForensicDataset',
+    summary: 'Count and link evidence in a period (from and to required). Linked pages reflect live reads.',
+    params: ['from', 'to'],
+    schema: object({
+      asOf: string,
+      version: string,
+      range: row,
+      timezone: row,
+      collections: array(object({ name: string, count: number, href: string })),
+      qualityHref: string,
+      archivedSourceCounts: array(object({ kind: string, versionCount: number, activityCount: number })),
+      recordedLaps: object({ lapCount: number, activitiesWithLaps: number }),
+      consistency: string,
+      provenance: string,
+    }),
+  },
+  {
+    path: 'activities',
+    id: 'getActivities',
+    summary: 'Page activities in date/ID order. Stream and structure filters can yield empty intermediate pages.',
+    params: [...historyParams, ...activityFilters, 'format'],
+    schema: paged(activity),
+    max: 50,
+  },
+  {
+    path: 'activities/{id}',
+    id: 'getActivityDetail',
+    summary: 'Read a run, recorded lap summaries, athlete feedback, linked plans and immutable source references.',
+    params: [],
+    schema: object({
+      id: string,
+      name: string,
+      startDate: string,
+      distanceKm: number,
+      movingTimeSec: number,
+      laps: array(lap),
+      lapDataStatus: string,
+      sources: array(source),
+      feedback: { anyOf: [row, { type: 'null' }] },
+      linkedPlans: array(row),
+      warnings: textArray,
+      workoutHref: string,
+      streamsHref: string,
+    }),
+  },
+  {
+    path: 'activities/{id}/streams',
+    id: 'getActivityStreams',
+    summary:
+      'Page aligned archived observations or decimated display samples. Raw channels use original provider names. Time windows use elapsed seconds.',
+    params: ['resolution', 'channels', 'startSec', 'endSec', 'sha256', 'cursor', 'limit'],
+    max: 500,
+    schema: object({
+      activityId: string,
+      status: string,
+      resolution: string,
+      records: array(
+        object({
+          timeSec: nullableNumber,
+          timestamp: string,
+          deltaSec: nullableNumber,
+          values: { type: 'object', properties: {}, additionalProperties: nullableNumber },
+        }),
+      ),
+      availableChannels: array({ anyOf: [string, object({ name: string, units: { type: ['string', 'null'] } })] }),
+      nextCursor: cursor,
+      source,
+    }),
+  },
+  {
+    path: 'activities/{id}/sources/{hash}',
+    id: 'downloadOriginalActivitySource',
+    summary: 'Download an authenticated immutable source object. FIT files may contain precise locations.',
+    params: ['Range'],
+    schema: { type: 'string', format: 'binary' },
+  },
+  {
+    path: 'activities/{id}/workout',
+    id: 'getWorkoutAnalysis',
+    summary: 'Examine each recorded lap, inferred role, progression, observed coverage and decoupling eligibility.',
+    params: [],
+    schema: object({
+      activityId: string,
+      classification: object({
+        classification: string,
+        workLapIndices: array(number),
+        recoveryLapIndices: array(number),
+        roles: textArray,
+        limitations: textArray,
+        method: string,
+      }),
+      boundarySource: string,
+      laps: array(lap),
+      decoupling: row,
+      limitations: textArray,
+    }),
+  },
+  {
+    path: 'comparable-runs',
+    id: 'getComparableRuns',
+    summary:
+      'Match steady five-minute segments by a supplied mean HR or power band, elapsed position and absolute grade.',
+    params: [...historyParams, 'minHr', 'maxHr', 'minWatts', 'maxWatts', 'maxAbsGrade', 'routeActivityId', 'startSec', 'endSec'],
+    max: 8,
+    schema: object({
+      records: array(
+        object({
+          activityId: string,
+          startDate: string,
+          startSec: number,
+          endSec: number,
+          meanHr: nullableNumber,
+          meanWatts: nullableNumber,
+          speedMps: number,
+          gradePct: nullableNumber,
+          coverage: row,
+        }),
+      ),
+      criteria: row,
+      method: string,
+      nextCursor: cursor,
+      limitations: textArray,
+    }),
+  },
+  {
+    path: 'weeks',
+    id: 'getWeeks',
+    summary: 'Read local Monday weeks including volume, duration and individual activity IDs.',
+    params: historyParams,
+    max: 52,
+    schema: paged(
+      object({
+        weekStart: date,
+        distanceKm: nullableNumber,
+        durationSec: nullableNumber,
+        runCount: number,
+        runningDays: number,
+        doubleDays: number,
+        longestRunSec: nullableNumber,
+        activityIds: textArray,
+        daysElapsed: number,
+      }),
+    ),
+  },
+  {
+    path: 'daily-recovery',
+    id: 'getDailyRecovery',
+    summary: 'Retrieve day/source observations, baseline sample counts and review flags. Page limit counts dates.',
+    params: historyParams,
+    max: 31,
+    schema: paged(recovery),
+  },
+  {
+    path: 'daily-recovery/{day}/versions',
+    id: 'getRecoverySourceVersions',
+    summary: 'Get original daily recovery provider payloads. Follow the integer cursor.',
+    params: ['cursor'],
+    schema: object({
+      day: date,
+      legacy: { anyOf: [row, { type: 'null' }] },
+      versions: array(row),
+      nextCursor: { type: ['integer', 'null'] },
+    }),
+  },
+  {
+    path: 'daily-checkins',
+    id: 'getDailyCheckins',
+    summary: 'Read dated user reports with notes. No entry means unknown.',
+    params: historyParams,
+    schema: paged(checkin),
+  },
+  {
+    path: 'activity-feedback',
+    id: 'getActivityFeedback',
+    summary: 'Read user feedback for runs by activity start date, including subsequent responses where recorded.',
+    params: historyParams,
+    schema: paged(
+      object({
+        activityId: string,
+        startDate: string,
+        note: string,
+        declaredWorkoutType: { type: ['string', 'null'] },
+        perceivedEffort: nullableNumber,
+        painAfter: nullableNumber,
+        controlled: { type: ['boolean', 'null'] },
+      }),
+    ),
+  },
+  {
+    path: 'activities/{id}/feedback',
+    id: 'getSingleActivityFeedback',
+    summary: 'Get the user report for one run.',
+    params: [],
+    schema: object({ feedback: { anyOf: [row, { type: 'null' }] } }),
+  },
+  {
+    path: 'gym-sessions',
+    id: 'getGymSessions',
+    summary: 'Get dated strength sessions and recorded exercises, loads, reps, durations and set notes.',
+    params: historyParams,
+    max: 30,
+    schema: paged(
+      object({
+        id: string,
+        name: string,
+        start_date: string,
+        duration_s: nullableNumber,
+        sets: array(object({ exercise: string, reps: nullableNumber, weight_kg: nullableNumber, note: string })),
+      }),
+    ),
+  },
+  {
+    path: 'performance/history',
+    id: 'getPerformanceHistory',
+    summary: 'Read explicitly confirmed performances.',
+    params: [...historyParams, 'distanceM'],
+    schema: object({ results: array(history), nextCursor: cursor }),
+  },
+  {
+    path: 'performance/power-peaks/{id}', id:'getRecordedPowerPeaks',
+    summary:'Read peak mean power for consecutive one-second windows from the indexed original source. Device identity can be unknown.',
+    params:[],schema:object({peaks:array(object({activityId:string,duration:number,watts:number,endSec:number})),source:{anyOf:[source,{type:'null'}]},channel:row,method:string,sensor:string,reason:string}),
+  },
+  {
+    path: 'performance/golden-zone',
+    id: 'getGoldenZone',
+    summary: 'Read the pinned result and derived Bakken duration bands.',
+    params: [],
+    schema: object({
+      candidate: { anyOf: [row, { type: 'null' }] },
+      anchor: { anyOf: [history, { type: 'null' }] },
+      prescription: { anyOf: [row, { type: 'null' }] },
+      formula: string,
+      reference: string,
+    }),
+  },
+  {
+    path: 'data-quality',
+    id: 'getDataQuality',
+    summary:
+      'Inspect per-run display channel coverage, recorded laps and feed outcomes. Review flagged recovery in getDailyRecovery.',
+    params: [...historyParams, ...activityFilters],
+    max: 50,
+    schema: object({
+      records: array(activity),
+      nextCursor: cursor,
+      sync: row,
+      feeds: array(
+        object({ source: string, status: string, observed_at: string, run_url: { type: ['string', 'null'] } }),
+      ),
+      recoveryQualityHref: string,
+      channelCounts: row,
+    }),
+  },
+  {
+    path: 'fatigue-episodes',
+    id: 'getFatigueEpisodes',
+    summary: 'Read user-annotated fatigue episodes by onset day.',
+    params: ['from', 'to', 'cursor'],
+    schema: object({ episodes: array(object({ id: string, onsetDay: date, symptoms: string })), nextCursor: cursor }),
+  },
+  {
+    path: 'critical-power',
+    id: 'getCriticalPowerHistory',
+    summary: 'Read stored device or user critical-power records with source and effective date.',
+    params: historyParams,
+    schema: paged(row),
+  },
+  {
+    path: 'plan-days',
+    id: 'getPlanDays',
+    summary: 'Read original daily training plans and notes.',
+    params: historyParams,
+    schema: paged(row),
+  },
+  {
+    path: 'planned-sessions',
+    id: 'getPlannedSessions',
+    summary: 'Read archived or externally authored sessions and training intent.',
+    params: historyParams,
+    schema: paged(row),
+  },
+  {
+    path: 'archived-decisions',
+    id: 'getArchivedDecisions',
+    summary: 'Read historical coaching decisions and their provenance.',
+    params: historyParams,
+    schema: paged(row),
+  },
+  {
+    path: 'goals',
+    id: 'getGoals',
+    summary: 'Read the stored profile goals and provenance limitations.',
+    params: [],
+    schema: object({ profile: row, provenance: string }),
+  },
+];
+function paramSchema(name: string, max = 100): Schema {
+  if (name === 'from' || name === 'to' || name === 'day') return date;
+  if (name === 'format') return { type: 'string', enum: ['json', 'csv'] };
+  if (name === 'distanceM') return number;
+  if (name === 'limit') return { type: 'integer', minimum: 1, maximum: max };
+  if (name === 'resolution') return { type: 'string', enum: ['raw', 'downsampled'], default: 'downsampled' };
+  return /^(min|max)|Sec$/.test(name) ? number : string;
+}
+export function buildOpenApiDocument(origin: string) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Lydiard Training API',
-      version: '3.0.0',
-      description:
-        'Query a single runner\'s training history, coaching context, and expert-wisdom corpus; publish a detailed ' +
-        'conversationally agreed plan into the runner\'s canonical Plan section.',
+      title: 'Lydiard running evidence',
+      version: '4.0.0',
+      description: 'Authenticated, single-athlete, read-only evidence. Follow page cursors until null.',
     },
     servers: [{ url: origin }],
-    security: [{ bearerAuth: [] }],
-    paths: {
-      '/api/agent/plan-context': {
-        get: {
-          operationId: 'getPlanContext',
-          summary: 'One-call bundle for injury-risk assessment and 1–3 week planning',
-          description:
-            'Returns the latest-week risk snapshot, acute/chronic load status, a weekly trend, and ' +
-            'instructions. Best starting point for planning the next 1–3 weeks.',
-          parameters: [
-            dateParam('from', 'Start of the trend window (inclusive). Defaults to the last 12 weeks.'),
-            dateParam('to', 'End of the trend window (inclusive).'),
-          ],
-          responses: { '200': jsonResponse('Plan context bundle', 'PlanContext') },
-        },
-      },
-      '/api/agent/coach-context': {
-        get: {
-          operationId: 'getCoachContext',
-          summary: 'Get the authoritative stateful-coach context',
-          description:
-            'Start here for zones, current Lydiard phase, the accepted/proposed future block, recent run responses, ' +
-            'and pending adaptation decisions. Later planned weeks are contingent on earlier-week absorption.',
-          parameters: [
-            dateParam('asOf', 'Evaluate evidence available on or before this date.'),
-            dateParam('weekStart', 'Monday that starts the requested planning horizon.'),
-            { name: 'lookbackDays', in: 'query', required: false, schema: { type: 'integer', minimum: 30, maximum: 365 } },
-            { name: 'horizonWeeks', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 12 }, description: 'Number of future plan weeks to return. Match the requested planning horizon.' },
-          ],
-          responses: { '200': jsonResponse('Stateful coach context', 'CoachContext') },
-        },
-      },
-      '/api/agent/expert-wisdom': {
-        get: {
-          operationId: 'getExpertWisdom',
-          summary: 'Read the Scullion and Magness coaching-wisdom files',
-          description:
-            'Read before designing a plan. Apply principles to current athlete evidence; do not copy context-specific or elite example volumes literally.',
-          parameters: [{
-            name: 'source',
-            in: 'query',
-            required: false,
-            schema: { type: 'string', enum: ['all', 'scullion', 'magness'], default: 'all' },
-            description: 'Return both files by default or one named source.',
-          }],
-          responses: {
-            '200': jsonResponse('Expert-wisdom sources', 'ExpertWisdomResponse'),
-            '400': jsonResponse('Invalid source', 'ErrorResponse'),
-          },
-        },
-      },
-      '/api/agent/planned-sessions': {
-        get: {
-          operationId: 'getPlannedSessions',
-          summary: 'Read exact stored workout steps for one plan week',
-          description:
-            'Use when discussing or revising an existing plan. Returns full execution steps, intent, fallback, reasoning, and adaptation guidance for at most seven inclusive dates.',
-          parameters: [
-            { ...dateParam('from', 'First date of the plan week.'), required: true },
-            { ...dateParam('to', 'Last date, no more than six days after from.'), required: true },
-          ],
-          responses: {
-            '200': jsonResponse('Detailed planned sessions', 'PlannedSessionsResponse'),
-            '400': jsonResponse('Invalid or overlong range', 'ErrorResponse'),
-          },
-        },
-      },
-      '/api/agent/plans': {
-        post: {
-          operationId: 'publishTrainingPlan',
-          summary: 'Publish the agreed detailed plan into the Plan section',
-          description:
-            'Use only after discussion and explicit agreement. Requires the profile version used for planning, accepts 1–12 weeks, and supersedes only overlapping active future sessions.',
-          'x-openai-isConsequential': true,
-          requestBody: {
-            required: true,
-            content: { 'application/json': { schema: ref('AgentPlanPublishRequest') } },
-          },
-          responses: {
-            '200': jsonResponse('Previously published idempotent plan', 'AgentPlanPublishResponse'),
-            '201': jsonResponse('Published plan', 'AgentPlanPublishResponse'),
-            '400': jsonResponse('Invalid plan', 'ErrorResponse'),
-            '409': jsonResponse('Profile or plan conflict; refresh context and revise', 'ErrorResponse'),
-          },
-        },
-      },
-      '/api/agent/daily-recovery': {
-        get: {
-          operationId: 'getDailyRecovery',
-          summary: 'Objective overnight-recovery layer (HRV/RHR/sleep/temp/respiration/SpO₂)',
-          description:
-            'Personal-baseline-normalized overnight recovery for planning. `summary.state` is the actionable latent ' +
-            'recovery state — a single off-baseline night stays "slightly_suppressed"; multi-day agreement or a systemic ' +
-            'illness pattern escalates it. Complements plan-context/coach-context with the recovery + illness layer; ' +
-            'readiness is a cross-check only. Baselines always use full history; from/to only scope the returned rows.',
-          parameters: [
-            dateParam('from', 'Start of the returned window (inclusive).'),
-            dateParam('to', 'End of the window and the as-of date for `summary` (inclusive).'),
-          ],
-          responses: { '200': jsonResponse('Daily recovery context', 'DailyRecoveryContext') },
-        },
-      },
-      '/api/agent/risk': {
-        get: {
-          operationId: 'getRisk',
-          summary: 'Fatigue/injury-risk analysis for a week',
-          description: 'Returns the risk score, severity, and six indicators for the most recent week, or the week at `asOf`.',
-          parameters: [dateParam('asOf', 'Return the latest analyzed week on or before this date. Defaults to the most recent week.')],
-          responses: { '200': jsonResponse('Weekly analysis', 'WeeklyAnalysis') },
-        },
-      },
-      '/api/agent/weeks': {
-        get: {
-          operationId: 'getWeeks',
-          summary: 'Weekly training features for a date range',
-          parameters: [dateParam('from', 'Start date (inclusive).'), dateParam('to', 'End date (inclusive).')],
-          responses: { '200': jsonResponse('Weekly features', 'WeeksResponse') },
-        },
-      },
-      '/api/agent/activities': {
-        get: {
-          operationId: 'getActivities',
-          summary: 'Per-activity metrics for a date range',
-          description:
-            'Use this summary feed to locate an activity id. For a review of a particular session, laps, or reps, ' +
-            'follow this call with getActivityDetail; whole-run averages cannot verify individual targets.',
-          parameters: [dateParam('from', 'Start date (inclusive).'), dateParam('to', 'End date (inclusive).')],
-          responses: { '200': jsonResponse('Activities', 'ActivitiesResponse') },
-        },
-      },
-      '/api/agent/activities/{id}': {
-        get: {
-          operationId: 'getActivityDetail',
-          summary: 'Get one activity with recorded lap and rep metrics',
-          description:
-            'Use after getActivities when reviewing a particular session or checking whether work reps met pace, power, or heart-rate targets. ' +
-            'Returns compact source-device lap summaries, not second-by-second streams or inferred interval boundaries.',
-          parameters: [
-            {
-              name: 'id',
-              in: 'path',
-              required: true,
-              schema: { type: 'string' },
-              description: 'Activity id returned by getActivities.',
+    security: [{ bearer: [] }],
+    components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } } },
+    paths: Object.fromEntries(
+      operations.map((op) => {
+        const pathNames = [...op.path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+        return [
+          '/api/agent/' + op.path,
+          {
+            get: {
+              operationId: op.id,
+              summary: op.summary,
+              parameters: [...pathNames, ...op.params].map((name) => ({
+                name,
+                in: name === 'Range' ? 'header' : pathNames.includes(name) ? 'path' : 'query',
+                required: pathNames.includes(name) || op.path === 'forensic-dataset',
+                schema:
+                  name === 'cursor' && op.id === 'getRecoverySourceVersions'
+                    ? { type: 'integer', minimum: 0 }
+                    : paramSchema(name, op.max),
+              })),
+              responses: {
+                '200': {
+                  description: 'Evidence retrieved',
+                  content: {
+                    [op.schema.format === 'binary' ? 'application/octet-stream' : 'application/json']: {
+                      schema: op.schema,
+                    },
+                    ...(op.id === 'getActivities' ? { 'text/csv': { schema: string } } : {}),
+                  },
+                },
+                ...(op.id === 'downloadOriginalActivitySource'
+                  ? {
+                      '206': {
+                        description: 'Requested byte range',
+                        content: { 'application/octet-stream': { schema: op.schema } },
+                      },
+                      '416': { description: 'Range exceeds object size' },
+                    }
+                  : {}),
+                '400': { description: 'Invalid query or cursor' },
+                '401': { description: 'Missing or incorrect authenticated header' },
+                '404': { description: 'Unknown record' },
+                '429': { description: 'Read rate limit exceeded' },
+              },
             },
-          ],
-          responses: {
-            '200': jsonResponse('Activity and recorded laps', 'ActivityDetail'),
-            '404': jsonResponse('Activity not found', 'ErrorResponse'),
           },
-        },
-      },
-      '/api/agent/sync': {
-        post: {
-          operationId: 'triggerSync',
-          summary: 'Trigger the legacy background Strava sync',
-          responses: { '202': jsonResponse('Sync started', 'SyncAccepted') },
-        },
-      },
-    },
-    components: {
-      securitySchemes: {
-        bearerAuth: { type: 'http', scheme: 'bearer', description: 'Your Lydiard AGENT_API_KEY.' },
-      },
-      schemas,
-    },
+        ];
+      }),
+    ),
   };
 }

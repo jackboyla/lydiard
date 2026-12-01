@@ -31,27 +31,32 @@ export function recentEffortRange(days: number, now = new Date()): { from: strin
 
 /** Daniels equation and Bakken's 88% VO2 threshold, as used on his calculator. */
 export function calculateVDOT(distanceMeters: number, seconds: number): number | null {
-  if (!Number.isFinite(distanceMeters) || !Number.isFinite(seconds) || distanceMeters <= 0 || seconds <= 0) return null;
+  if (!Number.isFinite(distanceMeters) || !Number.isFinite(seconds) || distanceMeters <= 0 || seconds <= 0)
+    return null;
   const minutes = seconds / 60;
   const velocity = distanceMeters / minutes;
-  const vo2 = -4.60 + 0.182258 * velocity + 0.000104 * velocity ** 2;
-  const fraction = 0.8 + 0.1894393 * Math.exp(-0.012778 * minutes) + 0.2989558 * Math.exp(-0.1932605 * minutes);
+  const vo2 = -4.6 + 0.182258 * velocity + 0.000104 * velocity ** 2;
+  const fraction =
+    0.8 + 0.1894393 * Math.exp(-0.012778 * minutes) + 0.2989558 * Math.exp(-0.1932605 * minutes);
   const vdot = vo2 / fraction;
   return Number.isFinite(vdot) && vdot > 0 ? vdot : null;
 }
 
-export function inferGoldenZone(distances: BestEffortDistance[]): GoldenZone | null {
-  let best: { vdot: number; distanceLabel: string; effort: BestEffortEntry } | null = null;
-  for (const distance of distances) {
-    if (![5, 10, 21.0975, 42.195].includes(distance.distanceKm)) continue;
-    for (const effort of distance.efforts) {
-      if (effort.source !== 'stream') continue;
-      const vdot = calculateVDOT(distance.distanceKm * 1000, effort.seconds);
-      if (vdot !== null && (!best || vdot > best.vdot)) best = { vdot, distanceLabel: distance.label, effort };
-    }
-  }
-  if (!best) return null;
-  const velocity = (-0.182258 + Math.sqrt(0.182258 ** 2 - 4 * 0.000104 * (-4.60 - best.vdot * 0.88))) / (2 * 0.000104);
+export const raceDistances = [5000, 10000, 21097.5, 42195] as const;
+
+export interface PerformanceResult {
+  id: string;
+  day: string;
+  distanceM: number;
+  seconds: number;
+  source: string;
+  activityId: string | null;
+  confirmedAt: string;
+}
+
+export function prescriptionFromVDOT(vdot: number) {
+  const velocity =
+    (-0.182258 + Math.sqrt(0.182258 ** 2 - 4 * 0.000104 * (-4.6 - vdot * 0.88))) / (2 * 0.000104);
   const thresholdPaceSecPerKm = 60000 / velocity;
   const ranges = [
     { label: '45 sec–1 min', fast: 0.99, slow: 1.01 },
@@ -60,7 +65,12 @@ export function inferGoldenZone(distances: BestEffortDistance[]): GoldenZone | n
     { label: '8–12 min', fast: 1.06, slow: 1.09 },
   ];
   return {
-    ...best, thresholdPaceSecPerKm,
-    intervals: ranges.map(({ label, fast, slow }) => ({ label, fastPaceSecPerKm: thresholdPaceSecPerKm * fast, slowPaceSecPerKm: thresholdPaceSecPerKm * slow })),
+    vdot,
+    thresholdPaceSecPerKm,
+    intervals: ranges.map(({ label, fast, slow }) => ({
+      label,
+      fastPaceSecPerKm: thresholdPaceSecPerKm * fast,
+      slowPaceSecPerKm: thresholdPaceSecPerKm * slow,
+    })),
   };
 }

@@ -39,10 +39,10 @@ const requireActualMatches = !rawArgs.includes('--allow-unmatched');
 const fileArgs = rawArgs.filter((arg) => !arg.startsWith('--'));
 const baseUrl = (process.env.LYDIARD_BASE_URL ?? '').replace(/\/$/, '');
 if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. https://lydiard.<subdomain>.workers.dev');
-const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
+const ingestKey = process.env.LYDIARD_INGEST_KEY;
 
 if (!dryRun && !ingestKey) {
-  throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY, or run with --dry-run.');
+  throw new Error('Set LYDIARD_INGEST_KEY, or run with --dry-run.');
 }
 
 const files = fileArgs.length > 0 ? fileArgs : await defaultPlanFiles();

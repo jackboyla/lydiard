@@ -23,12 +23,12 @@ interface LapActivity {
 const dbPath = process.env.GARMIN_DB_PATH ?? 'garmin_data.db';
 const baseUrl = (process.env.LYDIARD_BASE_URL ?? '').replace(/\/$/, '');
 if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. https://lydiard.<subdomain>.workers.dev');
-const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
+const ingestKey = process.env.LYDIARD_INGEST_KEY;
 const dryRun = process.argv.includes('--dry-run');
 const remoteD1 = process.argv.includes('--remote-d1');
 const batchSize = positiveInteger(readArg('--batch-size') ?? process.env.GARMIN_LAP_BATCH_SIZE) ?? 50;
 if (batchSize > 100) throw new Error('--batch-size cannot exceed 100.');
-if (!ingestKey && !dryRun && !remoteD1) throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY, use --remote-d1, or run with --dry-run.');
+if (!ingestKey && !dryRun && !remoteD1) throw new Error('Set LYDIARD_INGEST_KEY, use --remote-d1, or run with --dry-run.');
 
 const rows = await sqliteJson<LapRow>(
   dbPath,
@@ -119,7 +119,7 @@ function backfillRemoteD1(items: LapActivity[], size: number): number {
       INSERT INTO activity_streams (activity_id, laps, point_count, fetched_at)
       SELECT '${activity.activityId}', '${JSON.stringify(activity.laps)}', 0, '${fetchedAt}'
       WHERE EXISTS (SELECT 1 FROM activities WHERE id = '${activity.activityId}')
-      ON CONFLICT(activity_id) DO UPDATE SET laps=excluded.laps, fetched_at=excluded.fetched_at;
+      ON CONFLICT(activity_id) DO UPDATE SET laps=excluded.laps, fetched_at=excluded.fetched_at WHERE activity_streams.laps IS NULL;
     `).join('\n');
     const result = spawnSync(
       'node_modules/.bin/wrangler',

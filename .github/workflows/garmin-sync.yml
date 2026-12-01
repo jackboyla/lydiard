@@ -8,6 +8,12 @@ on:
         description: Trigger source shown in the Actions run list
         required: false
         default: manual
+      from:
+        description: First local date for a historical archive import
+        required: false
+      until:
+        description: Exclusive end date for a historical archive import
+        required: false
   schedule:
     # Cloudflare dispatches regular polls. Keep a daily wider reconciliation.
     - cron: "17 6 * * *"
@@ -48,7 +54,24 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - name: Restore Garmin health cache
+      - name: Restore encrypted Garmin cache
+        uses: actions/cache/restore@v4
+        id: private_cache
+        with:
+          path: garmin-cache.gpg
+          key: garmin-private-${{ github.repository_id }}-${{ github.run_id }}
+          restore-keys: garmin-private-${{ github.repository_id }}-
+      - name: Open private Garmin cache
+        if: steps.private_cache.outputs.cache-matched-key != ''
+        env:
+          CACHE_PASSWORD: ${{ secrets.GARMIN_CACHE_PASSPHRASE }}
+        run: |
+          set -o pipefail
+          gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt garmin-cache.gpg 3<<<"$CACHE_PASSWORD" | tar --zstd -xf -
+          mv garmin-account "$HOME/.garminconnect"
+          rm garmin-cache.gpg
+      - name: Migrate existing Garmin cache on first encrypted run
+        if: steps.private_cache.outputs.cache-matched-key == ''
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -85,8 +108,8 @@ jobs:
             for attempt in 1 2 3; do
               echo "Garmin $label attempt $attempt/3"
               set +e
-              "$@" 2>&1 | tee "$log_file"
-              status="${PIPESTATUS[0]}"
+              "$@" >"$log_file" 2>&1
+              status="$?"
               set -e
               if grep -Eiq 'too.?many.?requests|rate.?limit|http[^[:digit:]]*429|429[^[:digit:]]*(client error|too.?many)' "$log_file"; then
                 echo "::error::Garmin $label was rate limited; leaving retries to the next scheduled poll."
@@ -129,48 +152,70 @@ jobs:
             fi
           done
           run_garmin_with_retry "extract" garmin extract --start-date "$START_DATE" --end-date "$END_DATE" "${DATA_TYPE_ARGS[@]}"
-          garmin verify
+          garmin verify >"$RUNNER_TEMP/garmin-verify.log" 2>&1
         env:
           GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
           GARMIN_INCREMENTAL_DAYS: ${{ vars.GARMIN_INCREMENTAL_DAYS }}
-          GARMIN_EXTRACT_START: ${{ vars.GARMIN_EXTRACT_START }}
-          GARMIN_EXTRACT_END: ${{ vars.GARMIN_EXTRACT_END }}
+          GARMIN_EXTRACT_START: ${{ inputs.from || vars.GARMIN_EXTRACT_START }}
+          GARMIN_EXTRACT_END: ${{ inputs.until || vars.GARMIN_EXTRACT_END }}
           GARMIN_DATA_TYPES: ${{ vars.GARMIN_DATA_TYPES }}
           GARMIN_SCHEDULE: ${{ github.event.schedule }}
           GARMIN_NO_VERSION_CHECK: "1"
       - run: npm ci
       - name: Audit Garmin database
-        run: npm run garmin:audit
+        run: npm run garmin:audit > "$RUNNER_TEMP/garmin-audit.log" 2>&1
       - name: Import Garmin runs into Lydiard
-        run: npm run garmin:import-db -- --no-replace --allow-empty
+        run: npm run garmin:import-db -- --no-replace --allow-empty > "$RUNNER_TEMP/garmin-import.log" 2>&1
         env:
           LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
           LYDIARD_BASE_URL: ${{ vars.LYDIARD_BASE_URL }}
           GARMIN_IMPORT_ACTIVITY_TYPES: running
       - name: Import Garmin gym sessions into Lydiard
-        run: npm run garmin:import-gym -- --no-replace --allow-empty
+        run: npm run garmin:import-gym -- --no-replace --allow-empty > "$RUNNER_TEMP/garmin-gym.log" 2>&1
         env:
           LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
           LYDIARD_BASE_URL: ${{ vars.LYDIARD_BASE_URL }}
-      - name: Save Garmin health cache
+      - name: Encrypt Garmin account and source archive
+        env:
+          CACHE_PASSWORD: ${{ secrets.GARMIN_CACHE_PASSPHRASE }}
+        run: |
+          set -o pipefail
+          test -n "$CACHE_PASSWORD"
+          mv "$HOME/.garminconnect" garmin-account
+          tar --zstd -cf - garmin-account garmin_data.db garmin_files |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 \
+              --compress-algo none --output garmin-cache.gpg 3<<<"$CACHE_PASSWORD"
+          gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt garmin-cache.gpg 3<<<"$CACHE_PASSWORD" | tar --zstd -tf - >/dev/null
+      - name: Save encrypted Garmin cache
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/.garminconnect
-            garmin_data.db
-            garmin_files
-          key: garmin-health-${{ github.repository_id }}-${{ github.run_id }}
+          path: garmin-cache.gpg
+          key: garmin-private-${{ github.repository_id }}-${{ github.run_id }}
       - name: Remove superseded Garmin caches
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
-          CURRENT_CACHE_KEY: garmin-health-${{ github.repository_id }}-${{ github.run_id }}
-          GARMIN_CACHE_PREFIX: garmin-health-${{ github.repository_id }}-
+          CURRENT_CACHE_KEY: garmin-private-${{ github.repository_id }}-${{ github.run_id }}
+          LEGACY_CACHE_PREFIX: garmin-health-${{ github.repository_id }}-
+          GARMIN_CACHE_PREFIX: garmin-private-${{ github.repository_id }}-
         run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$CURRENT_CACHE_KEY" \
+            | jq -e --arg key "$CURRENT_CACHE_KEY" 'any(.actions_caches[]; .key == $key and .size_in_bytes > 0)' >/dev/null
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
-            | jq -r --arg prefix "$GARMIN_CACHE_PREFIX" --arg current "$CURRENT_CACHE_KEY" \
-                '.actions_caches[] | select(.key | startswith($prefix)) | select(.key != $current) | .id' \
+            | jq -r --arg prefix "$GARMIN_CACHE_PREFIX" --arg current "$CURRENT_CACHE_KEY" --arg legacy "$LEGACY_CACHE_PREFIX" \
+                '.actions_caches[] | select(.key | startswith($prefix) or startswith($legacy)) | select(.key != $current) | .id' \
             | while read -r cache_id; do
                 [ -n "$cache_id" ] && gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$cache_id"
               done
+      - name: Record import status
+        if: always()
+        env:
+          IMPORT_STATUS: ${{ job.status }}
+          LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
+          BASE_URL: ${{ vars.LYDIARD_BASE_URL || 'https://lydiard.lydiard.workers.dev' }}
+        run: |
+          curl --silent --show-error --fail --max-time 20 \
+            -H "Authorization: Bearer $LYDIARD_INGEST_KEY" -H 'Content-Type: application/json' \
+            --json "$(jq -nc --arg state "$IMPORT_STATUS" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{source:"garmin",status:$state,runUrl:$url}')" \
+            "$BASE_URL/api/ingest/feed-status"

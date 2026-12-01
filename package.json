@@ -77,7 +77,7 @@
     "wrangler": "^4.106.0"
   },
   "license": "MIT",
-  "description": "A running diary with a coach behind it, running on Cloudflare Workers and D1.",
+  "description": "A private running evidence log on Cloudflare Workers, D1 and R2.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jackboyla/lydiard.git"

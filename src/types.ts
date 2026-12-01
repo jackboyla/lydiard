@@ -131,6 +131,13 @@ export interface RecoveryObservation {
 
 /** Short subjective pulse used on run and rest days. */
 export interface DailyCheckin {
+  precedingActivityId?: string;
+  generalFatigue?: number;
+  lifeStress?: number;
+  painLocation?: string;
+  muscleSoreness?: number;
+  stairHeaviness?: number;
+  illnessSymptoms?: string;
   day: string;
   energy?: number;
   legFreshness?: number;
@@ -185,6 +192,13 @@ export interface ActivitySummary {
   activityNote?: string; // runner-authored note attached to this activity
   lapProfile?: LapProfilePoint[]; // compact recorded-lap pace/distance for the calendar mini-profile
 }
+
+export type SourceActivitySummary = Omit<ActivitySummary, 'distanceKm' | 'movingTimeSec' | 'elapsedTimeSec' | 'elevationGainM'> & {
+  distanceKm: number | null;
+  movingTimeSec: number | null;
+  elapsedTimeSec: number | null;
+  elevationGainM: number | null;
+};
 
 /**
  * A gym / strength session. Deliberately separate from ActivitySummary: gym work

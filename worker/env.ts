@@ -1,7 +1,10 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 
 export interface Env {
+  GOLDEN_ZONE_5K_CANDIDATE_SECONDS?: string;
+  EVIDENCE_LIMITER?: { limit(input: {key:string}): Promise<{success:boolean}> };
   lydiard: D1Database;
+  ACTIVITY_SOURCES: R2Bucket;
 
   // Strava app credentials + OAuth
   STRAVA_CLIENT_ID: string;
@@ -12,8 +15,7 @@ export interface Env {
   AGENT_API_KEY: string; // secret — bearer token for /api/agent/*
   INGEST_API_KEY?: string; // optional separate bearer token for external Garmin/file ingest
 
-  // Human-facing map/dashboard gate. When set, the public /api/* read endpoints
-  // require this password (sent by the frontend). Unset => endpoints stay open.
+  // Owner credential for this single-athlete installation.
   SITE_PASSWORD?: string; // secret
 
   // Owner-triggered Garmin workflow dispatch. Use a fine-grained GitHub token

@@ -96,7 +96,7 @@ function rangeQuery(range?: DateRange): string {
   return query ? `?${query}` : '';
 }
 
-async function getJson<T>(path: string): Promise<T> {
+export async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${BASE}${path}`, { headers: siteHeaders() });
   if (response.status === 401) {
     throw new SiteUnauthorizedError();
@@ -108,7 +108,7 @@ async function getJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function mutationJson<T>(path: string, method: 'POST' | 'PATCH', body?: unknown): Promise<T> {
+export async function mutationJson<T>(path: string, method: 'POST' | 'PATCH' | 'PUT', body?: unknown): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers: { ...siteHeaders(), 'Content-Type': 'application/json' },

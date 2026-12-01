@@ -1,18 +1,16 @@
 import { Hono } from 'hono';
-import type { ActivityLap, ActivityStreams, ActivitySummary, GymSession, RecoveryObservation, WeeklyRunBlock } from '../../src/types';
+import type { ActivityLap, ActivityStreams, SourceActivitySummary, GymSession, RecoveryObservation } from '../../src/types';
 import type { Env } from '../env';
 import {
   getActivitiesByLocalDateRange,
+  getActivity,
+  getStreams,
   getDateRange,
-  getWeeklyFeatureInputPage,
   getTrainingPlanDays,
   importTrainingPlanDays,
-  replaceTrainingData,
   upsertActivities,
   saveStreams,
   updateSyncState,
-  replaceGymSessions,
-  replaceWeeklyFeatures,
   saveActivityLaps,
   upsertDailyRecoveries,
   upsertGymSessions,
@@ -20,10 +18,10 @@ import {
 } from '../db';
 import { matchPlanActualDurations } from '../../src/data/planMatching';
 import { computeDecoupling } from '../streams';
-import { refreshAdaptiveZones } from '../maintenance';
+import { saveActivitySource, storeSource } from '../rawSources';
 
 interface IngestActivity {
-  summary: ActivitySummary;
+  summary: SourceActivitySummary;
   streams?: ActivityStreams;
 }
 
@@ -32,14 +30,6 @@ interface IngestPayload {
   replace?: boolean;
   activities?: IngestActivity[];
 }
-
-interface WeeklyFeaturesPayload {
-  source?: string;
-  weeks?: WeeklyRunBlock[] | null;
-}
-
-const WEEKLY_INPUT_PAGE_LIMIT = 1000;
-const MAX_WEEKLY_FEATURES = 5000;
 
 interface GymIngestPayload {
   source?: string;
@@ -81,13 +71,25 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
 
   app.use('*', async (c, next) => {
-    const expected = c.env.INGEST_API_KEY || c.env.AGENT_API_KEY;
+    const expected = c.env.INGEST_API_KEY;
     const header = c.req.header('Authorization') ?? '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!expected || bearer !== expected) {
       return c.json({ error: 'Unauthorized. Provide the ingest key via Bearer header.' }, 401);
     }
     await next();
+  });
+
+  app.put('/activities/:id/sources/:kind', async (c) => {
+    const {id, kind} = c.req.param();
+    if (!/^garmin-\d+$/.test(id) || (kind !== 'garmin-metrics' && kind !== 'fit')) {
+      return c.json({error: 'Unsupported source kind or activity ID.'}, 400);
+    }
+    const hash = c.req.header('X-Content-SHA256');
+    if (!hash || !/^[0-9a-f]{64}$/.test(hash) || !c.req.raw.body || c.req.header('Content-Length') === '0') {
+      return c.json({error: 'An original file and its SHA-256 digest are required.'}, 400);
+    }
+    return c.json({sha256: await storeSource(c.env, id, kind, hash, c.req.raw.body)});
   });
 
   app.post('/activities', async (c) => {
@@ -103,7 +105,7 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
       return c.json({ error: 'No activities provided.' }, 400);
     }
 
-    const summaries: ActivitySummary[] = [];
+    const summaries: SourceActivitySummary[] = [];
     for (const activity of activities) {
       const error = validateSummary(activity.summary);
       if (error) {
@@ -116,14 +118,30 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
     }
 
     if (payload.replace) {
-      await replaceTrainingData(c.env.lydiard);
+      return c.json({ error: 'Activity imports only support non-destructive upserts.' }, 400);
     }
 
-    await upsertActivities(c.env.lydiard, summaries);
+    for (const activity of activities) {
+      // Preserve the last chart and summary even when only a cropped export is reimported.
+      const id = activity.summary.id;
+      const previous = await getActivity(c.env.lydiard, id);
+      if (previous) {
+        const { activityNote: _privateNote, ...summary } = previous;
+        await saveActivitySource(c.env, id, 'previous-activity', JSON.stringify({
+          summary, streams: await getStreams(c.env.lydiard, id),
+        }));
+      }
+      if (!id.startsWith('garmin-') || payload.source !== 'garmin-health-data') {
+        await saveActivitySource(c.env, id, 'ingest-activity', JSON.stringify(activity));
+      }
+    }
+    await upsertActivities(c.env.lydiard, summaries, payload.source === 'garmin-health-data');
 
     let streamsSaved = 0;
     for (const activity of activities) {
-      if (activity.streams) {
+      if (!activity.streams?.timeSec?.length && activity.streams?.laps?.length) {
+        await saveActivityLaps(c.env.lydiard, activity.summary.id, activity.streams.laps);
+      } else if (activity.streams?.timeSec?.length) {
         await saveStreams(c.env.lydiard, activity.summary.id, activity.streams, computeDecoupling(activity.streams));
         streamsSaved += 1;
       }
@@ -139,45 +157,9 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
     });
   });
 
-  // Weekly features cover the whole history, which costs more CPU than the free
-  // Worker plan allows per request. Importers page through these inputs, derive
-  // the weeks with deriveStoredWeeklyFeatures, and post them to /weekly-features.
-  app.get('/weekly-feature-inputs', async (c) => {
-    const afterDate = c.req.query('afterDate');
-    const afterId = c.req.query('afterId');
-    const after = afterDate && afterId ? { date: afterDate, id: afterId } : null;
-    const activities = await getWeeklyFeatureInputPage(c.env.lydiard, after, WEEKLY_INPUT_PAGE_LIMIT);
-    const last = activities.length === WEEKLY_INPUT_PAGE_LIMIT ? activities[activities.length - 1] : undefined;
-    return c.json({ activities, next: last ? { afterDate: last.date, afterId: last.id } : null });
-  });
-
-  // Ends an import: replaces derived weeks, records sync status, and lets the
-  // coach review the new evidence. A null `weeks` keeps the stored features.
-  app.post('/weekly-features', async (c) => {
-    let payload: WeeklyFeaturesPayload;
-    try {
-      payload = (await c.req.json()) as WeeklyFeaturesPayload;
-    } catch {
-      return c.json({ error: 'Request body must be JSON.' }, 400);
-    }
-    const weeks = payload.weeks ?? null;
-    if (weeks !== null) {
-      if (!Array.isArray(weeks) || weeks.length > MAX_WEEKLY_FEATURES) {
-        return c.json({ error: `weeks must be null or an array of at most ${MAX_WEEKLY_FEATURES} weeks.` }, 400);
-      }
-      const invalid = weeks.find((week) => typeof week?.weekStart !== 'string' || !validPlanDate(week.weekStart) || !Number.isInteger(week.year));
-      if (invalid) {
-        return c.json({ error: 'Every week requires a YYYY-MM-DD weekStart and an integer year.' }, 400);
-      }
-      await replaceWeeklyFeatures(c.env.lydiard, weeks);
-    }
-
+  app.post('/finish', async (c) => {
     const range = await getDateRange(c.env.lydiard);
-    const result = {
-      source: payload.source ?? 'external',
-      weekCount: weeks?.length ?? null,
-      finishedAt: new Date().toISOString(),
-    };
+    const result = { source: 'garmin-health-data', finishedAt: new Date().toISOString() };
     await updateSyncState(c.env.lydiard, {
       last_sync_at: result.finishedAt,
       last_activity_date: range.last ?? undefined,
@@ -185,9 +167,6 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
       last_error: null,
     });
 
-    // Keep this off the response path; the daily Worker cron remains the
-    // backstop when no import runs on the review date.
-    c.executionCtx.waitUntil(refreshAdaptiveZones(c.env.lydiard));
     return c.json({ ok: true, ...result });
   });
 
@@ -215,6 +194,11 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
     }
 
     for (const activity of activities) {
+      const previous = await getStreams(c.env.lydiard, activity.activityId);
+      if (previous?.laps && JSON.stringify(previous.laps) !== JSON.stringify(activity.laps)) {
+        await saveActivitySource(c.env, activity.activityId, 'previous-activity',
+          JSON.stringify({streams: previous}));
+      }
       await saveActivityLaps(c.env.lydiard, activity.activityId, activity.laps);
     }
     return c.json({ ok: true, activitiesUpdated: activities.length, finishedAt: new Date().toISOString() });
@@ -245,7 +229,7 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
     }
 
     if (payload.replace) {
-      await replaceGymSessions(c.env.lydiard);
+      return c.json({ error: 'Gym imports only support non-destructive upserts.' }, 400);
     }
     await upsertGymSessions(c.env.lydiard, clean);
 
@@ -261,6 +245,17 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
   // Objective overnight-recovery observations live in their own day-keyed table
   // and never touch the run load model. Source-agnostic so Fitbit (Google Health)
   // and other feeders can post here with a `source` tag.
+  app.post('/feed-status',async c=>{
+    const body=await c.req.json<Record<string,unknown>>().catch(()=>null);
+    if (!body || !['fitbit','garmin'].includes(String(body.source)) || !['success','failure','cancelled'].includes(String(body.status))
+      || typeof body.runUrl !== 'string' || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(body.runUrl)) {
+      return c.json({error:'Invalid import status.'},400);
+    }
+    await c.env.lydiard.prepare('INSERT INTO feed_status(source,status,observed_at,run_url) VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET status=excluded.status,observed_at=excluded.observed_at,run_url=excluded.run_url')
+      .bind(body.source,body.status,new Date().toISOString(),body.runUrl).run();
+    return c.json({ok:true});
+  });
+
   app.post('/daily-recovery', async (c) => {
     let payload: RecoveryIngestPayload;
     try {
@@ -269,6 +264,7 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
       return c.json({ error: 'Request body must be JSON.' }, 400);
     }
 
+    if (payload.replace) return c.json({error: 'Recovery imports preserve prior observations.'},400);
     const records = payload.records ?? [];
     if (records.length === 0) {
       return c.json({ error: 'No recovery records provided.' }, 400);
@@ -287,14 +283,15 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
         return c.json({ error }, 400);
       }
       const day = record.day.trim();
-      if (seen.has(day)) {
+      const sourceDay = JSON.stringify([record.source?.trim() || defaultSource,day]);
+      if (seen.has(sourceDay)) {
         return c.json({ error: `Duplicate recovery day: ${day}.` }, 400);
       }
-      seen.add(day);
+      seen.add(sourceDay);
       clean.push(normalizeRecoveryRecord(record, defaultSource));
     }
 
-    await upsertDailyRecoveries(c.env.lydiard, clean, Boolean(payload.replace));
+    await upsertDailyRecoveries(c.env.lydiard, clean);
 
     return c.json({
       ok: true,
@@ -544,7 +541,7 @@ function normalizeRecoveryRecord(record: RecoveryObservation, defaultSource: str
   return clean;
 }
 
-function validateSummary(summary: ActivitySummary | undefined): string | null {
+function validateSummary(summary: SourceActivitySummary | undefined): string | null {
   if (!summary) {
     return 'Activity is missing summary.';
   }
@@ -554,10 +551,10 @@ function validateSummary(summary: ActivitySummary | undefined): string | null {
   if (!Number.isFinite(new Date(summary.startDate).getTime())) {
     return `Activity ${summary.id} has an invalid startDate.`;
   }
-  if (!Number.isFinite(summary.distanceKm) || summary.distanceKm <= 0) {
+  if (summary.distanceKm !== null && (!Number.isFinite(summary.distanceKm) || summary.distanceKm < 0)) {
     return `Activity ${summary.id} has an invalid distanceKm.`;
   }
-  if (!Number.isFinite(summary.movingTimeSec) || summary.movingTimeSec <= 0) {
+  if (summary.movingTimeSec !== null && (!Number.isFinite(summary.movingTimeSec) || summary.movingTimeSec < 0)) {
     return `Activity ${summary.id} has an invalid movingTimeSec.`;
   }
   return null;

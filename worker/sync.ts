@@ -1,13 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { ActivitySummary } from '../src/types';
-import { deriveStoredWeeklyFeatures } from '../src/data/deriveWeekly';
+import type { SourceActivitySummary } from '../src/types';
 import type { Env } from './env';
 import { fetchYears, streamsPerRun } from './env';
 import {
-  getActivitiesForWeeklyFeatures,
   getActivitiesNeedingStreams,
   getSyncState,
-  replaceWeeklyFeatures,
   saveStreams,
   updateSyncState,
   upsertActivities,
@@ -20,13 +17,13 @@ import {
   mapActivityToSummary,
   type RateLimit,
 } from './strava';
+import { saveActivitySource, saveStravaSummaries } from './rawSources';
 import { computeDecoupling, normalizeStreams } from './streams';
 
 export interface SyncResult {
   fetched: number;
   upserted: number;
   streamsFetched: number;
-  weekCount: number;
   rateLimitedStop: boolean;
   startedAt: string;
   finishedAt: string;
@@ -41,11 +38,12 @@ export async function runSync(env: Env, db: D1Database, options: { force?: boole
 
   const afterUnix = computeAfter(state.last_activity_date, options.force ?? false, fetchYears(env));
   const rawActivities = await fetchActivities(accessToken, afterUnix);
+  await saveStravaSummaries(env, rawActivities);
   const summaries = rawActivities
     .map(mapActivityToSummary)
-    .filter((activity): activity is ActivitySummary => activity !== null);
+    .filter((activity): activity is SourceActivitySummary => activity !== null);
 
-  await upsertActivities(db, summaries);
+  await upsertActivities(db, summaries, true);
 
   const latestDate = summaries.reduce<string | null>((latest, activity) => {
     return !latest || activity.startDate > latest ? activity.startDate : latest;
@@ -69,27 +67,25 @@ export async function runSync(env: Env, db: D1Database, options: { force?: boole
       rateLimitedStop = true;
       break;
     }
-    if (result.status === 404 || !result.streams) {
+    if (result.status === 404) {
       // No stream data (e.g. manual entry). Mark as processed so we don't retry forever.
       await saveStreams(db, activity.id, {}, undefined);
       continue;
     }
 
+    if (!result.streams || !result.raw) throw new Error(`Strava streams unavailable (HTTP ${result.status})`);
+    await saveActivitySource(env, activity.id, 'strava-streams', result.raw);
     const normalized = normalizeStreams(result.streams);
     const decoupling = isRunLike(activity) ? computeDecoupling(normalized) : undefined;
     await saveStreams(db, activity.id, normalized, decoupling);
     streamsFetched += 1;
   }
 
-  // Recompute weekly features from the full stored history.
-  const weekCount = await recomputeWeeklyFeatures(db);
-
   const finishedAt = new Date().toISOString();
   const result: SyncResult = {
     fetched: rawActivities.length,
     upserted: summaries.length,
     streamsFetched,
-    weekCount,
     rateLimitedStop,
     startedAt,
     finishedAt,
@@ -106,16 +102,8 @@ export async function runSync(env: Env, db: D1Database, options: { force?: boole
   return result;
 }
 
-export async function recomputeWeeklyFeatures(db: D1Database): Promise<number> {
-  const weeks = deriveStoredWeeklyFeatures(await getActivitiesForWeeklyFeatures(db));
-  // Leave existing features in place until there are enough running weeks.
-  if (!weeks) return 0;
-  await replaceWeeklyFeatures(db, weeks);
-  return weeks.length;
-}
-
 function isRunLike(activity: StoredActivity): boolean {
-  return /run|jog|race/i.test(`${activity.sportType} ${activity.name}`);
+  return /run|jog|race/i.test(activity.sportType);
 }
 
 function computeAfter(lastActivityDate: string | null, force: boolean, years: number): number {
