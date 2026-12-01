@@ -182,7 +182,11 @@ jobs:
       - name: Audit Garmin database
         run: npm run garmin:audit > "$RUNNER_TEMP/garmin-audit.log" 2>&1
       - name: Import Garmin runs into Lydiard
-        run: npm run garmin:import-db -- --no-replace --allow-empty > "$RUNNER_TEMP/garmin-import.log" 2>&1
+        run: |
+          if ! npm run garmin:import-db -- --no-replace --allow-empty > "$RUNNER_TEMP/garmin-import.log" 2>&1; then
+            grep -Eo 'Ingest (source (fit|garmin-metrics)|batch [0-9]+|finish) failed: HTTP [0-9]{3}' "$RUNNER_TEMP/garmin-import.log" | tail -1
+            exit 1
+          fi
         env:
           LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
           LYDIARD_BASE_URL: ${{ vars.LYDIARD_BASE_URL }}
@@ -233,7 +237,7 @@ jobs:
           LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
           BASE_URL: ${{ vars.LYDIARD_BASE_URL || 'https://lydiard.lydiard.workers.dev' }}
         run: |
-          curl --silent --show-error --fail --max-time 20 \
+          curl --silent --show-error --fail --retry 4 --retry-delay 4 --max-time 20 \
             -H "Authorization: Bearer $LYDIARD_INGEST_KEY" -H 'Content-Type: application/json' \
             --json "$(jq -nc --arg state "$IMPORT_STATUS" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{source:"garmin",status:$state,runUrl:$url}')" \
             "$BASE_URL/api/ingest/feed-status"

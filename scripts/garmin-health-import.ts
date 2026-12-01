@@ -292,14 +292,17 @@ async function postBatch(
 }
 
 async function ingestRequest<T>(label: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = {
+  return sendIngest<T>(label, path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       Authorization: `Bearer ${ingestKey}`,
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  };
+  });
+}
+
+async function sendIngest<T>(label: string, path: string, init: RequestInit): Promise<T> {
   const maxAttempts = 5;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response: Response;
@@ -317,12 +320,12 @@ async function ingestRequest<T>(label: string, path: string, body?: unknown): Pr
     if (response.ok) {
       return JSON.parse(text) as T;
     }
-    if ((response.status === 401 || response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
-      console.warn(`Ingest ${label} attempt ${attempt} failed: ${response.status} ${text}`);
+    if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+      console.warn(`Ingest ${label} attempt ${attempt} failed: HTTP ${response.status}`);
       await sleep(backoffMs(attempt));
       continue;
     }
-    throw new Error(`Ingest ${label} failed: ${response.status} ${text}`);
+    throw new Error(`Ingest ${label} failed: HTTP ${response.status}`);
   }
   throw new Error(`Ingest ${label} failed unexpectedly.`);
 }
@@ -340,10 +343,9 @@ async function archiveSources(activityId: number) {
   const id = `garmin-${activityId}`;
   const upload = async (kind: string, bytes: Uint8Array<ArrayBuffer> | string) => {
     if (dryRun) return;
-    const response = await fetch(`${baseUrl}/api/ingest/activities/${id}/sources/${kind}`, {
+    await sendIngest(`source ${kind}`, `/api/ingest/activities/${id}/sources/${kind}`, {
       method: 'PUT', headers: { Authorization: `Bearer ${ingestKey}`, 'X-Content-SHA256':createHash('sha256').update(bytes).digest('hex') }, body: bytes,
     });
-    if (!response.ok) throw new Error(`Source upload for ${id} failed: ${response.status}`);
   };
   for (const file of sourceFiles.get(String(activityId)) ?? []) {
     await upload('fit', new Uint8Array(await readFile(join(sourceDir, file))));
