@@ -45,12 +45,12 @@ export interface PlanContext {
     acRatio: number;
     easyPaceSecPerKm: number;
     thresholdPaceSecPerKm: number;
-    hrPaceDecouplingPct: number;
+    hrPaceDecouplingPct: number | null;
     strideLengthCm: number;
     cadenceSpm: number;
-    hrvMs: number;
-    sleepHours: number;
-    qualitySessions: number;
+    hrvMs: number | null;
+    sleepHours: number | null;
+    qualitySessions: number | null;
     longRunKm: number;
     riskScore: number;
     severity: string;
@@ -63,7 +63,7 @@ export interface PlanContext {
 const INDICATOR_GUIDE: Record<string, string> = {
   stride: 'Ground covered per step (cm), from pace and cadence. A drop vs the runner\'s baseline suggests neuromuscular fatigue.',
   decoupling: 'HR-pace decoupling (%). Higher than the runner\'s norm suggests cardiac drift / aerobic cost rising.',
-  easyPace: 'Easy pace at a fixed easy heart rate. Slower than baseline suggests aerobic fatigue.',
+  easyPace: 'Estimated pace from run summaries with varying average heart rates.',
   threshold: 'Threshold (LT2) pace estimate. Slower than the personal trend suggests reduced high-end fitness.',
   load: 'Acute/chronic workload ratio. Well above the personal norm (roughly >1.4) is a classic injury-risk spike.',
   recovery: 'HRV and sleep floor — a supporting recovery signal, low-weighted.',

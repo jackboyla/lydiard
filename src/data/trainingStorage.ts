@@ -16,6 +16,18 @@ export function loadImportedTraining(): ImportedTrainingData | null {
       return null;
     }
 
+    // Older saved imports retained weekly summaries without the input readings.
+    // The placeholders cannot be distinguished from actual HRV/sleep values.
+    parsed.weeks = parsed.weeks.map(week => week.paceBasis ? week : {
+      ...week,
+      hrvMs: null, sleepHours: null, hrPaceDecouplingPct: null, qualitySessions: null,
+      easyHeartRate: null,
+      paceBasis: 'Historical pace estimate from run summaries with varying average heart rates.',
+      dataCompleteness: {
+        heartRate: week.dataCompleteness?.heartRate ?? false,
+        cadence: week.dataCompleteness?.cadence ?? false, recovery: false, streams: false,
+      },
+    });
     return parsed;
   } catch {
     return null;

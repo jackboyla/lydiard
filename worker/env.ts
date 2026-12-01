@@ -1,7 +1,8 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 
 export interface Env {
   lydiard: D1Database;
+  ACTIVITY_SOURCES: R2Bucket;
 
   // Strava app credentials + OAuth
   STRAVA_CLIENT_ID: string;

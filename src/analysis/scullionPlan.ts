@@ -89,7 +89,7 @@ export function buildScullionPlanRead(
   const eventCeiling = eventWeeklyCeiling(goal.distanceKm);
   const hrvGuidance = hrvLoadGuidance(context.recovery?.summary.hrvTrend?.status);
   const progressionCap = recentWeeklyKm > 0
-    ? recentWeeklyKm * (context.observedState.state === 'red' ? 0.82 : context.observedState.state === 'amber' || hrvGuidance ? 1 : 1.06)
+    ? recentWeeklyKm * (context.observedState.state === 'red' ? 0.82 : context.observedState.state !== 'green' || hrvGuidance ? 1 : 1.06)
     : Math.min(eventCeiling, Math.max(20, goal.distanceKm * 3));
   const lastWeek = fourWeeks.at(-1);
   const heldKm = hrvGuidance && lastWeek ? lastWeek.distanceKm : progressionCap;
@@ -315,6 +315,7 @@ function missionCopy(
   needs: ScullionBucket[],
   building: ScullionBucket[],
 ): string {
+  if (context.observedState.state === 'unknown') return 'Subjective recovery is unknown. A check-in can supply the missing evidence.';
   if (context.observedState.state === 'red') return 'Pause performance work, restore normal health and mechanics, and let recovery become the training.';
   if (context.observedState.state === 'amber') return 'Hold the aerobic rhythm, protect the next recovery decision, and do not add a second major stressor.';
   const priorities = [...needs, ...building].slice(0, 2).map((item) => item.label.toLowerCase());

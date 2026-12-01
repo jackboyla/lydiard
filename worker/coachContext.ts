@@ -1,3 +1,4 @@
+import { workoutIntent } from '../src/data/weeklyEvidence';
 import { buildHeartRateDurationProfile, type HeartRateDurationProfile } from '../src/analysis/heartRateDuration';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
@@ -63,6 +64,8 @@ interface CoachActivityRow {
   average_speed: number | null;
   elevation_gain_m: number | null;
   decoupling_pct: number | null;
+  laps: string | null;
+  declared_workout_type: string | null;
   time_s: string | null;
   heartrate: string | null;
   cadence: string | null;
@@ -82,13 +85,13 @@ export interface CoachBackgroundLoad {
 }
 
 export interface CoachObservedState {
-  state: 'green' | 'amber' | 'red';
+  state: 'green' | 'amber' | 'red' | 'unknown';
   reasons: string[];
   elevatedHeartRateCostRuns: number;
   deterioratingRuns: number;
-  maxRecentPain: number;
-  alteredGait: boolean;
-  illnessSuspected: boolean;
+  maxRecentPain: number | null;
+  alteredGait: boolean | null;
+  illnessSuspected: boolean | null;
   /** Objective overnight-recovery state (null when no recovery data). */
   recoveryState: RecoverySummary['state'];
   /** Consecutive nights at suppressed+ overnight recovery. */
@@ -480,9 +483,10 @@ async function getCoachActivitiesWithStreams(
               a.average_heartrate, a.max_heartrate, a.average_watts,
               a.average_speed, a.elevation_gain_m, a.decoupling_pct,
               s.time_s, s.heartrate, s.cadence, s.power, s.velocity,
-              s.altitude, s.distance_m
+              s.altitude, s.distance_m, s.laps, f.declared_workout_type
        FROM activities a
        LEFT JOIN activity_streams s ON s.activity_id = a.id
+       LEFT JOIN activity_feedback f ON f.activity_id = a.id
        WHERE a.start_date >= ?1 AND a.start_date <= ?2
        ORDER BY a.start_date ASC`,
     )
@@ -509,6 +513,7 @@ function rowToCoachActivity(row: CoachActivityRow): CoachActivitySummary {
     elevationGainM: row.elevation_gain_m ?? undefined,
     decouplingPct: row.decoupling_pct ?? undefined,
     effortKind: evidence.kind,
+    recordedIntent: workoutIntent(row.name, row.laps ? JSON.parse(row.laps) : [], row.declared_workout_type),
     evidenceQuality: evidence.quality,
     streams: {
       timeSec: parseNumberArray(row.time_s),
@@ -635,9 +640,11 @@ function buildRecentWeeks(
         distanceKm: round(sum(weekActivities.map((activity) => activity.distanceKm)), 1),
         stress: round(sum(weekAssessments.map((assessment) => assessment.externalStress.totalStress ?? 0)), 1),
         hardStress: round(sum(weekAssessments.map((assessment) => assessment.externalStress.hardStress ?? 0)), 1),
-        qualitySessionCount: weekAssessments.filter(isHardTrainingRun).length,
+        qualitySessionCount: weekAssessments.some(item => item.recordedIntent === 'unclassified')
+          ? undefined : weekAssessments.filter(isHardTrainingRun).length,
         longRunMinutes: Math.round(Math.max(0, ...weekActivities.map((activity) => activity.movingTimeSec)) / 60),
-        absorbed: maxPain < 3 && !weekFeedback.some((item) => item.alteredGait) && adverseResponses < 2,
+        absorbed: !weekFeedback.some(item => item.painDuring !== undefined || item.painAfter !== undefined || item.legCondition || item.energy !== undefined)
+          ? null : maxPain < 3 && !weekFeedback.some((item) => item.alteredGait) && adverseResponses < 2,
         emergencyReduction: weekFeedback.some((item) => /emergency|cut short|aborted/i.test(item.note)),
       };
     });
@@ -699,19 +706,21 @@ function buildObservedState(
   const deteriorating = recentAssessments.filter((assessment) =>
     (assessment.latePowerChangePct ?? 0) <= -6 || (assessment.powerHrDecouplingPct ?? 0) >= 7,
   ).length;
-  const maxPain = Math.max(
-    0,
-    ...recentFeedback.flatMap((item) => [item.painDuring ?? 0, item.painAfter ?? 0]),
-    ...recentCheckins.flatMap((item) => [
-      painLevelToTen(item.painLevel),
-      item.leftKneePain ?? 0,
-      item.rightKneePain ?? 0,
-      item.leftAchillesPain ?? 0,
-      item.rightAchillesPain ?? 0,
+  const painReadings = [
+    ...recentFeedback.flatMap(item => [item.painDuring, item.painAfter]),
+    ...recentCheckins.flatMap(item => [
+      item.painLevel === undefined ? undefined : painLevelToTen(item.painLevel),
+      item.leftKneePain, item.rightKneePain, item.leftAchillesPain, item.rightAchillesPain,
     ]),
-  );
-  const alteredGait = recentFeedback.some((item) => item.alteredGait) || recentCheckins.some((item) => item.painAlteredGait);
-  const illnessSuspected = recentCheckins.some((item) => item.illnessSuspected);
+  ].filter((value): value is number => value !== undefined);
+  const maxPain = painReadings.length ? Math.max(...painReadings) : null;
+  // The legacy form wrote zero for unanswered flags. Only affirmative flags survive that ambiguity.
+  const alteredGait = recentFeedback.some(item => item.alteredGait) || recentCheckins.some(item => item.painAlteredGait) || null;
+  const illnessSuspected = recentCheckins.some(item => item.illnessSuspected) || null;
+  const hasSubjective = painReadings.length > 0 || recentCheckins.some(item =>
+    item.energy !== undefined || item.legFreshness !== undefined || item.motivation !== undefined ||
+    item.generalFatigue !== undefined || item.illnessSuspected || item.painAlteredGait) ||
+    recentFeedback.some(item => item.energy !== undefined || item.legCondition || item.alteredGait);
   const lowFreshnessStreak = consecutiveLowCheckins(recentCheckins, 'legFreshness', 2, asOf);
   const lowMotivationStreak = consecutiveLowCheckins(recentCheckins, 'motivation', 2, asOf);
   const worseningNiggles = hasWorseningNiggles(recentCheckins, asOf);
@@ -727,8 +736,9 @@ function buildObservedState(
   const recoveryAmber = recoveryActionable && recovery.state === 'suppressed';
 
   const reasons: string[] = [];
+  if (!hasSubjective) reasons.push('No recent symptom or recovery check-in answers.');
   if (alteredGait) reasons.push('pain altered gait');
-  if (maxPain >= 5) reasons.push(`pain reached ${maxPain}/10`);
+  if ((maxPain ?? 0) >= 5) reasons.push(`pain reached ${maxPain}/10`);
   if (illnessSuspected) reasons.push('illness is suspected');
   if (recoveryActionable && recovery.systemicIllnessSignal) {
     reasons.push('overnight signals show a systemic illness pattern (skin temp + respiration + autonomic)');
@@ -748,12 +758,12 @@ function buildObservedState(
   if (freshnessFallingWithDeterioration) reasons.push('low leg freshness now overlaps with late-run deterioration');
 
   const state =
-    alteredGait || maxPain >= 5 || illnessSuspected || recoveryRed
+    alteredGait || (maxPain ?? 0) >= 5 || illnessSuspected || recoveryRed
       ? 'red'
-      : maxPain >= 3 || elevated >= 2 || deteriorating >= 2 || recoveryAmber || lowFreshnessStreak >= 3 ||
+      : (maxPain ?? 0) >= 3 || elevated >= 2 || deteriorating >= 2 || recoveryAmber || lowFreshnessStreak >= 3 ||
           lowMotivationStreak >= 3 || worseningNiggles || freshnessFallingWithDeterioration
         ? 'amber'
-        : 'green';
+        : hasSubjective ? 'green' : 'unknown';
 
   return {
     state,

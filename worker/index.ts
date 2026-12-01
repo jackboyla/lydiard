@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { HTTPException } from 'hono/http-exception';
 import type { ExecutionContext, ScheduledController } from '@cloudflare/workers-types';
 import type { Env } from './env';
 import { buildOpenApiDocument } from './openapi';
@@ -35,6 +36,7 @@ app.route('/api/coach', coachRoutes());
 app.route('/api', publicRoutes());
 
 app.onError((error, c) => {
+  if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
   return c.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
 });
 

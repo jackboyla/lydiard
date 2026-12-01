@@ -53,7 +53,35 @@ export interface RecoveryDeviations {
   sleepDebt7dMin?: number; // rolling 7-night sleep debt vs baseline (>= 0)
 }
 
+export interface RestingHrReview {
+  status: 'observed' | 'flagged' | 'unavailable' | 'invalid';
+  reason: string | null;
+  method: string;
+  priorDays: number;
+  baselineBpm: number | null;
+}
+
+function restingHrMethod(observation: RecoveryObservation): string {
+  const methods = observation.raw?.restingHrCalculationMethods;
+  if (!Array.isArray(methods) || !methods.length) return 'unknown';
+  return methods.length === 1 ? String(methods[0]) : 'mixed';
+}
+
+function reviewRestingHr(observation: RecoveryObservation, method: string, prior: number[]): RestingHrReview {
+  const baselineBpm = prior.length >= MIN_BASELINE ? median(prior) : null;
+  const review = { method, priorDays: prior.length, baselineBpm };
+  const bpm = observation.restingHrBpm;
+  if (observation.raw?.restingHrConflict) return { ...review, status: 'invalid', reason: 'conflicting_provider_values' };
+  if (bpm == null) return { ...review, status: 'unavailable', reason: 'missing_resting_hr' };
+  if (!Number.isFinite(bpm) || bpm < 30 || bpm > 100)
+    return { ...review, status: 'flagged', reason: 'outside_resting_hr_review_range' };
+  if (baselineBpm !== null && Math.abs(bpm - baselineBpm) > Math.max(20, 4 * robustSpread(prior, baselineBpm)))
+    return { ...review, status: 'flagged', reason: 'outside_personal_review_range' };
+  return { ...review, status: 'observed', reason: null };
+}
+
 export interface RecoveryDaily {
+  restingHrReview: RestingHrReview;
   observation: RecoveryObservation;
   day: string;
   baselines: RecoveryBaselines;
@@ -102,22 +130,32 @@ const STATE_RANK: Record<RecoveryState, number> = {
 // ---------------------------------------------------------------------------
 
 export function analyzeRecovery(input: RecoveryObservation[]): RecoveryDaily[] {
-  const records = dedupeSortedByDay(input);
-
-  // Pass 1: per-day baseline, deviations, signals, acute state (causal — each
-  // day is compared only to its own prior nights).
-  const first = records.map((observation, index) => {
-    const window = records.slice(Math.max(0, index - BASELINE_NIGHTS), index);
-    return computeDay(observation, window);
-  });
-
-  // Pass 2: forward walk so persistence (streaks, sleep debt) can look back at
-  // already-finalized days.
-  const result: RecoveryDaily[] = [];
-  for (let index = 0; index < first.length; index += 1) {
-    result.push(finalizeDay(first[index], result));
+  const providers = new Map<string, RecoveryObservation[]>();
+  for (const observation of input) {
+    const nights = providers.get(observation.source) ?? [];
+    nights.push(observation);
+    providers.set(observation.source, nights);
   }
-  return result;
+  const combined: RecoveryDaily[] = [];
+  for (const nights of providers.values()) {
+    const records = dedupeSortedByDay(nights);
+    const result: RecoveryDaily[] = [];
+    let start = 0;
+    for (const observation of records) {
+      const cutoff = Date.parse(observation.day) - BASELINE_NIGHTS * 86400000;
+      while (start < result.length && Date.parse(result[start].day) < cutoff) start++;
+      const prior = result.slice(start);
+      const method = restingHrMethod(observation);
+      const comparable = prior.filter(night => night.restingHrReview.status === 'observed' &&
+        method !== 'mixed' && night.restingHrReview.method === method);
+      const readings = comparable.map(night => night.observation.restingHrBpm!);
+      const review = reviewRestingHr(observation, method, readings);
+      const day = computeDay(observation, prior.map(n => n.observation), review, comparable.map(n => n.observation));
+      result.push(finalizeDay(day, result));
+    }
+    combined.push(...result);
+  }
+  return combined.sort((a, b) => a.day.localeCompare(b.day) || a.observation.source.localeCompare(b.observation.source));
 }
 
 export function latestRecovery(dailies: RecoveryDaily[]): RecoveryDaily | null {
@@ -127,21 +165,23 @@ export function latestRecovery(dailies: RecoveryDaily[]): RecoveryDaily | null {
 export function summarizeRecovery(dailies: RecoveryDaily[], asOf?: string): RecoverySummary {
   const latest = latestRecovery(dailies);
   const hrvTrend = computeHrvTrend(dailies.map(day => day.observation), asOf ?? latest?.day ?? new Date().toISOString().slice(0, 10));
-  if (!latest) {
+  const lastDayAmbiguous = latest && dailies.length > 1 && dailies[dailies.length - 2].day === latest.day;
+  if (!latest || lastDayAmbiguous) {
     return {
       hrvTrend,
-      asOf: null,
+      asOf: latest?.day ?? null,
       state: null,
       confidence: null,
       suppressedStreak: 0,
       systemicIllnessSignal: false,
       readinessCrossCheck: 'unknown',
       reasons: [],
-      interpretation: 'No overnight recovery data yet.',
+      interpretation: lastDayAmbiguous ? 'Multiple sources reported this night. Compare their separate records.' : 'No overnight recovery data yet.',
       trend: [],
     };
   }
-  const previous = dailies.length >= 2 ? dailies[dailies.length - 2] : null;
+  const comparable = dailies.filter(night => night.observation.source === latest.observation.source);
+  const previous = comparable.at(-2);
   const systemicIllnessSignal =
     latest.illnessPattern || (previous ? previous.illnessPattern && isAdjacent(previous.day, latest.day) : false);
   return {
@@ -154,7 +194,7 @@ export function summarizeRecovery(dailies: RecoveryDaily[], asOf?: string): Reco
     readinessCrossCheck: latest.readinessCrossCheck,
     reasons: latest.reasons,
     interpretation: latest.interpretation,
-    trend: dailies
+    trend: comparable
       .slice(-7)
       .reverse()
       .map((daily) => ({ day: daily.day, state: daily.state })),
@@ -164,6 +204,7 @@ export function summarizeRecovery(dailies: RecoveryDaily[], asOf?: string): Reco
 // --- pass 1 -----------------------------------------------------------------
 
 interface PartialDay {
+  restingHrReview: RestingHrReview;
   observation: RecoveryObservation;
   day: string;
   baselines: RecoveryBaselines;
@@ -180,16 +221,20 @@ interface PartialDay {
   extraMetricsPresent: number; // of {skinTemp, respiration, spo2}
 }
 
-function computeDay(observation: RecoveryObservation, window: RecoveryObservation[]): PartialDay {
-  const hrvBase = baselineFor(window, obs => obs.source === observation.source ? obs.hrvRmssdMs : undefined);
-  const rhrBase = baselineFor(window, (obs) => obs.restingHrBpm);
+function computeDay(
+  observation: RecoveryObservation, window: RecoveryObservation[], restingHrReview: RestingHrReview,
+  comparableRhr: RecoveryObservation[],
+): PartialDay {
+  const usableRhr = restingHrReview.status === 'observed' ? observation.restingHrBpm : undefined;
+  const hrvBase = baselineFor(window, obs => obs.hrvRmssdMs);
+  const rhrBase = baselineFor(comparableRhr, (obs) => obs.restingHrBpm);
   const tempBase = baselineFor(window, (obs) => obs.skinTempDeltaC);
   const respBase = baselineFor(window, (obs) => obs.respiratoryRate);
   const sleepBase = baselineFor(window, (obs) => obs.sleepDurationMin);
 
   // Directed z-scores: positive always means "worse than personal baseline".
   const hrvZ = directedZ(observation.hrvRmssdMs, hrvBase, 'lower');
-  const rhrZ = directedZ(observation.restingHrBpm, rhrBase, 'higher');
+  const rhrZ = directedZ(usableRhr, rhrBase, 'higher');
   const tempZ = directedZ(observation.skinTempDeltaC, tempBase, 'higher');
   const respZ = directedZ(observation.respiratoryRate, respBase, 'higher');
   const sleepZ = directedZ(observation.sleepDurationMin, sleepBase, 'lower');
@@ -214,7 +259,7 @@ function computeDay(observation: RecoveryObservation, window: RecoveryObservatio
 
   const deviations = {
     hrvVsBaselinePct: pct(observation.hrvRmssdMs, hrvBase?.baseline),
-    rhrVsBaselineBpm: diff(observation.restingHrBpm, rhrBase?.baseline),
+    rhrVsBaselineBpm: diff(usableRhr, rhrBase?.baseline),
     skinTempZscore: rawZ(observation.skinTempDeltaC, tempBase),
     respRateZscore: rawZ(observation.respiratoryRate, respBase),
   };
@@ -231,7 +276,7 @@ function computeDay(observation: RecoveryObservation, window: RecoveryObservatio
       : undefined;
 
   return {
-    observation,
+    observation, restingHrReview,
     day: observation.day,
     baselines: {
       hrvMs: hrvBase?.baseline,
@@ -249,7 +294,7 @@ function computeDay(observation: RecoveryObservation, window: RecoveryObservatio
     acuteState,
     sleepShortfallMin,
     hrvBaselineNights: hrvBase?.count ?? 0,
-    coreMetricsPresent: countPresent([observation.hrvRmssdMs, observation.restingHrBpm, observation.sleepDurationMin]),
+    coreMetricsPresent: countPresent([observation.hrvRmssdMs, usableRhr, observation.sleepDurationMin]),
     extraMetricsPresent: countPresent([
       observation.skinTempDeltaC,
       observation.respiratoryRate,
@@ -290,6 +335,7 @@ function finalizeDay(day: PartialDay, prior: RecoveryDaily[]): RecoveryDaily {
 
   return {
     observation: day.observation,
+    restingHrReview: day.restingHrReview,
     day: day.day,
     baselines: day.baselines,
     deviations,

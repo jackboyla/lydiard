@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
+import { recordedActivities } from './recordedActivities';
+import { observationReadRoutes } from './observationReads';
+import { coverageRoutes } from './coverage';
 import type { Env } from '../env';
-import { getActivities, getActivity, getActivityLaps, getAthlete, getDailyRecoveries, getPlannedSessions, getWeeklyFeatures } from '../db';
+import { getActivities, getAthlete, getDailyRecoveries, getPlannedSessions } from '../db';
+import { recordedWeeks } from '../weeklyEvidence';
+import { monday } from '../../src/data/weeklyEvidence';
 import { normalizeFrom, normalizeTo } from '../http';
 import { buildPlanContext } from '../planContext';
 import { runSync } from '../sync';
@@ -11,18 +16,20 @@ import { EXPERT_WISDOM_SOURCES, getExpertWisdom } from '../expertWisdom';
 import { compactAgentCoachContext } from '../agentCoachContext';
 import { analyzeRecovery, summarizeRecovery } from '../../src/analysis/recovery';
 
+function localToday(env: Env): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: env.CHECKIN_TIME_ZONE || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+}
+
 function athleteName(firstname: string | null | undefined, lastname: string | null | undefined): string | null {
   const name = [firstname, lastname].filter(Boolean).join(' ').trim();
   return name || null;
 }
 
 const RECOVERY_INSTRUCTIONS =
-  "Overnight recovery normalized to THIS runner's own 28-night rolling baseline (median + MAD), not population norms. " +
-  '`summary.state` is the actionable latent recovery state; a single off-baseline night is deliberately held at ' +
-  '"slightly_suppressed" — only multi-day agreement or a systemic illness pattern (skin-temp + respiration + autonomic) ' +
-  'escalates it to suppressed/high_stress. Use this as the recovery + illness layer alongside training load and ' +
-  'performance response; treat readiness (readinessCrossCheck) as a cross-check only, never as an independent input. ' +
-  'For load progression, use summary.hrvTrend. Hold increases below the personal midpoint and review sleep, life stress and intensity if below range. Other recovery and performance evidence still governs any increase.';
+  'These are historical model estimates. Inspect each observation, its source, restingHrReview and available baseline nights. ' +
+  'Use recovery-observations and its versions for original measurements. A missing check-in gives no evidence about how the runner felt.';
 
 export function agentRoutes(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
@@ -33,6 +40,7 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
   // Note: a key in the URL is logged in more places than a header; prefer the
   // header where possible and use a dedicated, rotatable key for URL access.
   app.use('*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
     const expected = c.env.AGENT_API_KEY;
     const header = c.req.header('Authorization') ?? '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -44,12 +52,19 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
     await next();
   });
 
+  app.route('/activities', recordedActivities);
+  app.route('/', observationReadRoutes());
+  app.route('/', coverageRoutes());
+
   app.get('/weeks', async (c) => {
-    const weeks = await getWeeklyFeatures(c.env.lydiard, {
-      from: normalizeFrom(c.req.query('from')),
-      to: normalizeTo(c.req.query('to')),
-    });
-    return c.json({ weeks });
+    const { from, to, cursor, limit = '16' } = c.req.query();
+    if ([from, to, cursor].some(day => day !== undefined && !agentDate(day)) ||
+        (from && to && from > to) || (cursor && monday(cursor) !== cursor) ||
+        !/^\d+$/.test(limit) || +limit < 1 || +limit > 52)
+      return c.json({ error: 'Use inclusive YYYY-MM-DD bounds, a Monday cursor and a limit of 1–52 weeks.' }, 400);
+    const today = localToday(c.env);
+    const page = await recordedWeeks(c.env.lydiard, { from, to, cursor, limit: +limit, today });
+    return c.json({ ...page, rangeBasis: 'Full local Monday–Sunday running weeks intersecting from/to.' });
   });
 
   app.get('/activities', async (c) => {
@@ -62,29 +77,14 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
     return c.json({ activities: trimmed });
   });
 
-  app.get('/activities/:id', async (c) => {
-    const activity = await getActivity(c.env.lydiard, c.req.param('id'));
-    if (!activity) {
-      return c.json({ error: 'Activity not found.' }, 404);
-    }
-    const laps = await getActivityLaps(c.env.lydiard, activity.id);
-    const { summaryPolyline, ...summary } = activity;
-    return c.json({
-      ...summary,
-      lapDataStatus: laps.length > 0 ? 'recorded' as const : 'unavailable' as const,
-      laps,
-    });
-  });
-
   app.get('/risk', async (c) => {
+    const raw = c.req.query('asOf');
+    if (raw && !agentDate(raw)) return c.json({ error: 'asOf must be a calendar date.' }, 400);
+    const today = localToday(c.env);
+    const cutoff = monday(raw && raw < today ? raw : today);
     const analyses = await loadAnalyses(c.env);
-    if (analyses.length === 0) {
-      return c.json({ error: 'No analyzed weeks yet.' }, 404);
-    }
-    const asOf = normalizeTo(c.req.query('asOf'));
-    const selected = asOf
-      ? [...analyses].reverse().find((analysis) => analysis.week.weekStart <= asOf) ?? analyses[analyses.length - 1]
-      : analyses[analyses.length - 1];
+    const selected = analyses.filter(a => a.week.weekStart < cutoff).at(-1);
+    if (!selected) return c.json({ error: 'No completed running week before the cutoff.' }, 404);
     return c.json(selected);
   });
 
@@ -113,8 +113,10 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
 
   app.get('/plan-context', async (c) => {
     const [analyses, athlete] = await Promise.all([loadAnalyses(c.env), getAthlete(c.env.lydiard)]);
+    const today = localToday(c.env);
+    const to = agentDate(c.req.query('to')) ?? today;
     const context = buildPlanContext(
-      analyses,
+      analyses.filter(a => a.week.weekStart < monday(to < today ? to : today)),
       athlete ? athleteName(athlete.firstname, athlete.lastname) : null,
       normalizeFrom(c.req.query('from')) ?? null,
       normalizeTo(c.req.query('to')) ?? null,

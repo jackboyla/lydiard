@@ -1,3 +1,5 @@
+import { activityDetailEvidence, evidencePaths } from './evidenceOpenApi';
+
 // OpenAPI 3.1 document describing the agent endpoints, so ChatGPT can import it
 // as a Custom GPT Action (or a Scheduled Task can be pointed at it). Bearer-key
 // secured. The server URL is derived from the incoming request origin.
@@ -23,23 +25,23 @@ export function buildOpenApiDocument(origin: string): unknown {
 
   const activityProperties = {
     id: str,
-    name: str,
-    sportType: str,
+    name: { type: ['string', 'null'] },
+    sportType: { type: ['string', 'null'] },
     startDate: str,
-    startDateLocal: str,
-    distanceKm: num,
-    movingTimeSec: num,
-    elapsedTimeSec: num,
-    averageHeartRate: num,
-    maxHeartRate: num,
-    averageCadenceSpm: num,
-    elevationGainM: num,
-    relativeEffort: num,
-    averageWatts: num,
-    averageSpeed: num,
+    startDateLocal: { type: ['string', 'null'] },
+    distanceKm: { type: ['number', 'null'] },
+    movingTimeSec: { type: ['number', 'null'] },
+    elapsedTimeSec: { type: ['number', 'null'] },
+    averageHeartRate: { type: ['number', 'null'] },
+    maxHeartRate: { type: ['number', 'null'] },
+    averageCadenceSpm: { type: ['number', 'null'] },
+    elevationGainM: { type: ['number', 'null'] },
+    relativeEffort: { type: ['number', 'null'] },
+    averageWatts: { type: ['number', 'null'] },
+    averageSpeed: { type: ['number', 'null'] },
     hasStreams: bool,
-    decouplingPct: num,
-    activityNote: str,
+    decouplingPct: { type: ['number', 'null'] },
+    activityNote: { type: ['string', 'null'] },
   };
 
   const schemas = {
@@ -128,26 +130,38 @@ export function buildOpenApiDocument(origin: string): unknown {
     WeeklyRunBlock: {
       type: 'object',
       properties: {
+        daysElapsed: int,
+        isPartialWeek: bool,
+        meanRunPaceSecPerKm: { type: ['number','null'] },
+        durationSec: { type: ['number','null'] },
+        sourceActivityIds: { type: 'array', items: str },
+        modelProvenance: { type: ['object','null'], properties: { fields: { type: 'array', items: str }, source: str } },
+        cadenceActivityIds: { type: 'array', items: str },
+        decouplingActivityIds: { type: 'array', items: str },
+        checkinDays: { type: 'array', items: str },
+        checkinCount: int, runningDays: int, identifiedQualitySessions: int, unclassifiedSessions: int,
+        workouts: { type: 'array', items: { type: 'object', properties: { id: str, intent: str } } },
+        recoveryBySource: { type: 'array', items: { type: 'object', properties: { source: str, hrvDays: int, sleepDays: int, hrvMs: { type: ['number','null'] }, sleepHours: { type: ['number','null'] } } } },
         weekStart: str,
         label: str,
         year: int,
-        distanceKm: num,
-        durationHours: num,
-        trainingLoad: num,
-        chronicLoad: num,
-        acuteLoad: num,
-        acRatio: num,
-        easyPaceSecPerKm: num,
-        easyHeartRate: num,
-        thresholdPaceSecPerKm: num,
-        strideLengthCm: num,
-        cadenceSpm: num,
-        hrPaceDecouplingPct: num,
-        hrvMs: num,
-        sleepHours: num,
-        elevationGainM: num,
-        qualitySessions: num,
-        longRunKm: num,
+        distanceKm: { type: ['number', 'null'] },
+        durationHours: { type: ['number', 'null'] },
+        trainingLoad: { type: ['number', 'null'] },
+        chronicLoad: { type: ['number', 'null'] },
+        acuteLoad: { type: ['number', 'null'] },
+        acRatio: { type: ['number', 'null'] },
+        easyPaceSecPerKm: { type: ['number', 'null'] },
+        easyHeartRate: { type: ['number', 'null'] },
+        thresholdPaceSecPerKm: { type: ['number', 'null'] },
+        strideLengthCm: { type: ['number', 'null'] },
+        cadenceSpm: { type: ['number', 'null'] },
+        hrPaceDecouplingPct: { type: ['number', 'null'] },
+        hrvMs: { type: ['number', 'null'] },
+        sleepHours: { type: ['number', 'null'] },
+        elevationGainM: { type: ['number', 'null'] },
+        qualitySessions: { type: ['number', 'null'] },
+        longRunKm: { type: ['number', 'null'] },
       },
     },
     Indicator: {
@@ -227,6 +241,10 @@ export function buildOpenApiDocument(origin: string): unknown {
         },
         acuteState: { type: 'string', description: 'Same-night severity before multi-day smoothing.' },
         confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+        restingHrReview: { type: 'object', properties: {
+          status: str, reason: {type: ['string','null']}, priorDays: int,
+          baselineBpm: {type: ['number','null']}, method: str,
+        } },
         abnormalSignalCount: int,
         strongSignalCount: int,
         illnessPattern: bool,
@@ -321,6 +339,7 @@ export function buildOpenApiDocument(origin: string): unknown {
       description: 'One activity plus compact device-recorded lap summaries. This response never invents or derives interval boundaries.',
       properties: {
         ...activityProperties,
+        ...activityDetailEvidence,
         lapDataStatus: {
           type: 'string',
           enum: ['recorded', 'unavailable'],
@@ -339,7 +358,7 @@ export function buildOpenApiDocument(origin: string): unknown {
     },
     WeeksResponse: {
       type: 'object',
-      properties: { weeks: { type: 'array', items: ref('WeeklyRunBlock') } },
+      properties: { weeks: { type: 'array', items: ref('WeeklyRunBlock') }, nextCursor: { type: ['string','null'] }, rangeBasis: str },
     },
     ActivitiesResponse: {
       type: 'object',
@@ -770,21 +789,21 @@ export function buildOpenApiDocument(origin: string): unknown {
     openapi: '3.1.0',
     info: {
       title: 'Lydiard Training API',
-      version: '3.0.0',
+      version: '3.1.0',
       description:
-        'Query a single runner\'s training history, coaching context, and expert-wisdom corpus; publish a detailed ' +
-        'conversationally agreed plan into the runner\'s canonical Plan section.',
+        'Read recorded runs, laps, sensor samples, recovery observations and strength work. Earlier coaching and integration operations remain available for compatibility.',
     },
     servers: [{ url: origin }],
     security: [{ bearerAuth: [] }],
     paths: {
+      ...evidencePaths,
       '/api/agent/plan-context': {
         get: {
           operationId: 'getPlanContext',
           summary: 'One-call bundle for injury-risk assessment and 1–3 week planning',
           description:
             'Returns the latest-week risk snapshot, acute/chronic load status, a weekly trend, and ' +
-            'instructions. Best starting point for planning the next 1–3 weeks.',
+            'instructions. These are legacy estimates.',
           parameters: [
             dateParam('from', 'Start of the trend window (inclusive). Defaults to the last 12 weeks.'),
             dateParam('to', 'End of the trend window (inclusive).'),
@@ -795,9 +814,9 @@ export function buildOpenApiDocument(origin: string): unknown {
       '/api/agent/coach-context': {
         get: {
           operationId: 'getCoachContext',
-          summary: 'Get the authoritative stateful-coach context',
+          summary: 'Read legacy coaching estimates and plans',
           description:
-            'Start here for zones, current Lydiard phase, the accepted/proposed future block, recent run responses, ' +
+            'Returns historical coaching estimates, the accepted/proposed future block, recent run responses, ' +
             'and pending adaptation decisions. Later planned weeks are contingent on earlier-week absorption.',
           parameters: [
             dateParam('asOf', 'Evaluate evidence available on or before this date.'),
@@ -867,7 +886,7 @@ export function buildOpenApiDocument(origin: string): unknown {
           operationId: 'getDailyRecovery',
           summary: 'Objective overnight-recovery layer (HRV/RHR/sleep/temp/respiration/SpO₂)',
           description:
-            'Personal-baseline-normalized overnight recovery for planning. `summary.state` is the actionable latent ' +
+            'Historical overnight-recovery model. Inspect observations, source, quality flags and baseline coverage. The legacy ' +
             'recovery state — a single off-baseline night stays "slightly_suppressed"; multi-day agreement or a systemic ' +
             'illness pattern escalates it. Complements plan-context/coach-context with the recovery + illness layer; ' +
             'readiness is a cross-check only. Baselines always use full history; from/to only scope the returned rows.',
@@ -882,16 +901,17 @@ export function buildOpenApiDocument(origin: string): unknown {
         get: {
           operationId: 'getRisk',
           summary: 'Fatigue/injury-risk analysis for a week',
-          description: 'Returns the risk score, severity, and six indicators for the most recent week, or the week at `asOf`.',
-          parameters: [dateParam('asOf', 'Return the latest analyzed week on or before this date. Defaults to the most recent week.')],
+          description: 'Returns the legacy risk score and available indicators for the most recent completed running week before the as-of date.',
+          parameters: [dateParam('asOf', 'Use the latest completed week before this date. Defaults to today.')],
           responses: { '200': jsonResponse('Weekly analysis', 'WeeklyAnalysis') },
         },
       },
       '/api/agent/weeks': {
         get: {
           operationId: 'getWeeks',
-          summary: 'Weekly training features for a date range',
-          parameters: [dateParam('from', 'Start date (inclusive).'), dateParam('to', 'End date (inclusive).')],
+          summary: 'Page full local Monday–Sunday running weeks intersecting the date range. Check partial-week and observation coverage.',
+          parameters: [dateParam('from', 'Start date (inclusive).'), dateParam('to', 'End date (inclusive).'),
+            dateParam('cursor', 'Monday cursor from the preceding response.'), { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 52, default: 16 } }],
           responses: { '200': jsonResponse('Weekly features', 'WeeksResponse') },
         },
       },

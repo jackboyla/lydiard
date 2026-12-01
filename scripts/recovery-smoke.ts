@@ -133,6 +133,27 @@ assert(computeHrvTrend([...hrvHistory, ...weekAt(59).slice(0, 4)], asOf).status 
 assert(summarizeRecovery(analyzeRecovery([...hrvHistory, ...weekAt(54)]), addDaysStr(asOf, 7)).hrvTrend.status === 'insufficient',
   'a missing week cannot carry forward old load guidance');
 
+const rhrNights = buildBaseline(10).map(night => ({
+  ...night, raw: { restingHrCalculationMethods: ['overnight'] },
+}));
+const lastDay = addDaysStr(START, 10);
+const reviews = analyzeRecovery([
+  ...rhrNights,
+  { ...rhrNights[0], day: lastDay, restingHrBpm: 82 },
+  { ...rhrNights[0], day: lastDay, restingHrBpm: 82, source: 'fitbit' },
+  { ...rhrNights[0], day: addDaysStr(lastDay, 1), restingHrBpm: 48 },
+  { ...rhrNights[0], day: addDaysStr(lastDay, 2), restingHrBpm: 82, raw: { restingHrCalculationMethods: ['awake'] } },
+]);
+const anomaly = reviews.find(r => r.day === lastDay && r.observation.source === 'garmin')!;
+assert(anomaly.observation.restingHrBpm === 82 && anomaly.restingHrReview.reason === 'outside_personal_review_range' &&
+  anomaly.signals.restingHr === 'unknown', 'retain outlying raw readings and exclude them from recovery signals');
+assert(reviews.find(r => r.day === lastDay && r.observation.source === 'fitbit')!.restingHrReview.priorDays === 0 &&
+  reviews.at(-1)!.restingHrReview.priorDays === 0, 'different sources and calculation methods have independent references');
+assert(reviews.at(-2)!.restingHrReview.priorDays === 10, 'a flagged night cannot shift later baselines');
+const twoProviders = summarizeRecovery(reviews.filter(n => n.day <= lastDay), lastDay);
+assert(twoProviders.state === null && twoProviders.hrvTrend.status === 'insufficient' && !twoProviders.hrvTrend.source,
+  'two providers reporting the latest date cannot select the source by alphabetical order');
+
 console.log(
   JSON.stringify(
     {

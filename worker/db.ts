@@ -1,3 +1,4 @@
+import { recoveryFields, recoveryReadCtes } from './recoveryQuery';
 import type { D1Database } from '@cloudflare/workers-types';
 import type {
   ActivityLap,
@@ -10,6 +11,7 @@ import type {
   TrainingPlanDay,
   WeeklyRunBlock,
 } from '../src/types';
+import { correctStoredWeeks } from './weeklyEvidence';
 import { bestEffortsForActivity } from '../src/analysis/bestEfforts';
 import type { ImportedActivity } from '../src/data/deriveWeekly';
 
@@ -337,6 +339,8 @@ export async function getActivities(
 // Weekly derivation needs neither routes nor lap profiles from the diary feed.
 const WEEKLY_FEATURE_COLUMNS = `
   id, name, sport_type AS type, start_date AS date,
+  substr(coalesce(nullif(start_date_local,''), start_date),1,10) AS localDay,
+  (SELECT declared_workout_type FROM activity_feedback WHERE activity_id=activities.id) AS declaredWorkoutType,
   distance_km AS distanceKm, moving_time_s AS movingTimeSec, elapsed_time_s AS elapsedTimeSec,
   average_heartrate AS averageHeartRate, average_cadence_spm AS averageCadenceSpm,
   elevation_gain_m AS elevationGainM, relative_effort AS relativeEffort, decoupling_pct AS decouplingPct`;
@@ -1660,169 +1664,39 @@ export interface DailyRecovery extends RecoveryObservation {
 
 export type DailyRecoveryInput = RecoveryObservation;
 
-interface DailyRecoveryRow {
-  day: string;
-  source: string;
-  sleep_start: string | null;
-  sleep_end: string | null;
-  sleep_duration_min: number | null;
-  time_in_bed_min: number | null;
-  sleep_efficiency: number | null;
-  deep_sleep_min: number | null;
-  rem_sleep_min: number | null;
-  light_sleep_min: number | null;
-  awake_min: number | null;
-  sleep_score: number | null;
-  hrv_rmssd_ms: number | null;
-  resting_hr_bpm: number | null;
-  respiratory_rate: number | null;
-  skin_temp_delta_c: number | null;
-  spo2_avg: number | null;
-  spo2_low: number | null;
-  overnight_stress: number | null;
-  readiness_score: number | null;
-  hrv_status: string | null;
-  raw_json: string;
-  version: number;
-  created_at: string;
-  updated_at: string;
-}
-
-function parseRecoveryRaw(text: string): Record<string, unknown> | undefined {
-  if (!text || text === '{}') return undefined;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Ignore malformed raw payloads — the typed columns remain authoritative.
-  }
-  return undefined;
-}
-
-function rowToDailyRecovery(row: DailyRecoveryRow): DailyRecovery {
-  return {
-    day: row.day,
-    source: row.source,
-    sleepStart: row.sleep_start ?? undefined,
-    sleepEnd: row.sleep_end ?? undefined,
-    sleepDurationMin: row.sleep_duration_min ?? undefined,
-    timeInBedMin: row.time_in_bed_min ?? undefined,
-    sleepEfficiency: row.sleep_efficiency ?? undefined,
-    deepSleepMin: row.deep_sleep_min ?? undefined,
-    remSleepMin: row.rem_sleep_min ?? undefined,
-    lightSleepMin: row.light_sleep_min ?? undefined,
-    awakeMin: row.awake_min ?? undefined,
-    sleepScore: row.sleep_score ?? undefined,
-    hrvRmssdMs: row.hrv_rmssd_ms ?? undefined,
-    restingHrBpm: row.resting_hr_bpm ?? undefined,
-    respiratoryRate: row.respiratory_rate ?? undefined,
-    skinTempDeltaC: row.skin_temp_delta_c ?? undefined,
-    spo2Avg: row.spo2_avg ?? undefined,
-    spo2Low: row.spo2_low ?? undefined,
-    overnightStress: row.overnight_stress ?? undefined,
-    readinessScore: row.readiness_score ?? undefined,
-    hrvStatus: row.hrv_status ?? undefined,
-    raw: parseRecoveryRaw(row.raw_json),
-    version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-export async function getDailyRecovery(db: D1Database, day: string): Promise<DailyRecovery | null> {
-  const row = await db.prepare('SELECT * FROM daily_recovery WHERE day=?1').bind(day).first<DailyRecoveryRow>();
-  return row ? rowToDailyRecovery(row) : null;
-}
-
 export async function getDailyRecoveries(
-  db: D1Database,
-  opts: { from?: string; to?: string } = {},
+  db: D1Database, opts: { from?: string; to?: string } = {},
 ): Promise<DailyRecovery[]> {
-  const clauses: string[] = [];
-  const binds: string[] = [];
-  if (opts.from) {
-    binds.push(opts.from);
-    clauses.push(`day >= ?${binds.length}`);
-  }
-  if (opts.to) {
-    binds.push(opts.to);
-    clauses.push(`day <= ?${binds.length}`);
-  }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const result = await db
-    .prepare(`SELECT * FROM daily_recovery ${where} ORDER BY day ASC`)
-    .bind(...binds)
-    .all<DailyRecoveryRow>();
-  return (result.results ?? []).map(rowToDailyRecovery);
+  const { results } = await db.prepare(`
+    WITH ${recoveryReadCtes('day BETWEEN ?1 AND ?2')}
+    SELECT day, source, ${recoveryFields.join(',')}, version, createdAt, updatedAt,
+      json_remove(raw, '$.googleHealthPoints') AS metadata
+    FROM current_recovery ORDER BY day,source`)
+    .bind(opts.from ?? '0001-01-01', opts.to ?? '9999-12-31')
+    .all<DailyRecovery & { metadata: string | null }>();
+  return results.map(({ metadata, ...row }) => {
+    // Existing analysis and chart consumers use absent properties for missing readings.
+    const observation: DailyRecovery = { day: row.day, source: row.source, version: row.version, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    Object.assign(observation, Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)));
+    if (metadata) observation.raw = JSON.parse(metadata);
+    return observation;
+  });
 }
 
-function dailyRecoveryStatement(db: D1Database, recovery: DailyRecoveryInput, now: string) {
-  const rawJson = recovery.raw && Object.keys(recovery.raw).length > 0 ? JSON.stringify(recovery.raw) : '{}';
-  return db
-    .prepare(
-      `INSERT INTO daily_recovery (
-         day, source, sleep_start, sleep_end, sleep_duration_min, time_in_bed_min, sleep_efficiency,
-         deep_sleep_min, rem_sleep_min, light_sleep_min, awake_min, sleep_score,
-         hrv_rmssd_ms, resting_hr_bpm, respiratory_rate, skin_temp_delta_c, spo2_avg, spo2_low,
-         overnight_stress, readiness_score, hrv_status, raw_json,
-         version, created_at, updated_at
-       ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,1,?23,?23)
-       ON CONFLICT(day) DO UPDATE SET
-         source=excluded.source, sleep_start=excluded.sleep_start, sleep_end=excluded.sleep_end,
-         sleep_duration_min=excluded.sleep_duration_min, time_in_bed_min=excluded.time_in_bed_min,
-         sleep_efficiency=excluded.sleep_efficiency, deep_sleep_min=excluded.deep_sleep_min,
-         rem_sleep_min=excluded.rem_sleep_min, light_sleep_min=excluded.light_sleep_min,
-         awake_min=excluded.awake_min, sleep_score=excluded.sleep_score,
-         hrv_rmssd_ms=excluded.hrv_rmssd_ms, resting_hr_bpm=excluded.resting_hr_bpm,
-         respiratory_rate=excluded.respiratory_rate, skin_temp_delta_c=excluded.skin_temp_delta_c,
-         spo2_avg=excluded.spo2_avg, spo2_low=excluded.spo2_low, overnight_stress=excluded.overnight_stress,
-         readiness_score=excluded.readiness_score, hrv_status=excluded.hrv_status, raw_json=excluded.raw_json,
-         version=daily_recovery.version+1, updated_at=excluded.updated_at`,
-    )
-    .bind(
-      recovery.day,
-      recovery.source || 'fitbit',
-      recovery.sleepStart ?? null,
-      recovery.sleepEnd ?? null,
-      recovery.sleepDurationMin ?? null,
-      recovery.timeInBedMin ?? null,
-      recovery.sleepEfficiency ?? null,
-      recovery.deepSleepMin ?? null,
-      recovery.remSleepMin ?? null,
-      recovery.lightSleepMin ?? null,
-      recovery.awakeMin ?? null,
-      recovery.sleepScore ?? null,
-      recovery.hrvRmssdMs ?? null,
-      recovery.restingHrBpm ?? null,
-      recovery.respiratoryRate ?? null,
-      recovery.skinTempDeltaC ?? null,
-      recovery.spo2Avg ?? null,
-      recovery.spo2Low ?? null,
-      recovery.overnightStress ?? null,
-      recovery.readinessScore ?? null,
-      recovery.hrvStatus ?? null,
-      rawJson,
-      now,
-    );
-}
-
-export async function upsertDailyRecoveries(
-  db: D1Database,
-  recoveries: DailyRecoveryInput[],
-  replace = false,
-): Promise<void> {
+export async function upsertDailyRecoveries(db: D1Database, recoveries: DailyRecoveryInput[]): Promise<void> {
   const now = new Date().toISOString();
-  const statements = recoveries.map((recovery) => dailyRecoveryStatement(db, recovery, now));
-  if (replace) statements.unshift(db.prepare('DELETE FROM daily_recovery'));
-  if (statements.length === 0) return;
-  // One D1 round trip avoids per-day write/read overhead; replacement is atomic.
-  await db.batch(statements);
-}
-
-export async function deleteDailyRecovery(db: D1Database, day: string): Promise<void> {
-  await db.prepare('DELETE FROM daily_recovery WHERE day=?1').bind(day).run();
+  // A legacy writer can supersede an archived revision. The next complete poll
+  // re-establishes the source record once, even if its payload is identical.
+  const statements = recoveries.map(record => db.prepare(`
+    INSERT INTO recovery_sources(day,source,payload_json,updated_at)
+    SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (
+      SELECT 1 FROM (SELECT payload_json,updated_at FROM recovery_sources
+        WHERE day=?1 AND source=?2 ORDER BY id DESC LIMIT 1) latest
+      WHERE latest.payload_json=?3 AND latest.updated_at>=coalesce((
+        SELECT updated_at FROM daily_recovery WHERE day=?1 AND source=?2
+      ), '')
+    )`).bind(record.day, record.source, JSON.stringify(record), now));
+  if (statements.length) await db.batch(statements);
 }
 
 export type SessionFeel = 'easier' | 'as_expected' | 'harder';
@@ -2628,7 +2502,7 @@ export async function saveStreams(
            latlng=excluded.latlng, time_s=excluded.time_s, heartrate=excluded.heartrate, cadence=excluded.cadence,
            power=excluded.power, velocity=excluded.velocity, altitude=excluded.altitude, distance_m=excluded.distance_m,
            laps=COALESCE(excluded.laps, activity_streams.laps),
-           point_count=excluded.point_count, fetched_at=excluded.fetched_at`,
+           point_count=excluded.point_count, fetched_at=excluded.fetched_at, chart_method=NULL`,
       )
       .bind(
         activityId,
@@ -2645,7 +2519,7 @@ export async function saveStreams(
         new Date().toISOString(),
       ),
     db
-      .prepare('UPDATE activities SET has_streams = 1, decoupling_pct = ?2, updated_at = ?3 WHERE id = ?1')
+      .prepare('UPDATE activities SET has_streams = 1, decoupling_pct = ?2, eligible_decoupling_pct = NULL, updated_at = ?3 WHERE id = ?1')
       .bind(activityId, decouplingPct ?? null, new Date().toISOString()),
   ]);
   const activity = await getActivity(db, activityId);
@@ -2769,7 +2643,7 @@ export async function getWeeklyFeatures(
     .prepare(`SELECT data FROM weekly_features ${where} ORDER BY week_start ASC`)
     .bind(...binds)
     .all<{ data: string }>();
-  return (result.results ?? []).map((row) => JSON.parse(row.data) as WeeklyRunBlock);
+  return correctStoredWeeks(db, (result.results ?? []).map((row) => JSON.parse(row.data) as WeeklyRunBlock));
 }
 
 export async function getSyncState(db: D1Database): Promise<SyncStateRow> {

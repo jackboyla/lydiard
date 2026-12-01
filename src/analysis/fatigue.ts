@@ -61,35 +61,26 @@ function analyzeWeek(weeks: WeeklyRunBlock[], index: number): WeeklyAnalysis {
           : `Cadence was not available in the import, so stride is estimated from pace using a neutral cadence. Treat this as a weak movement-economy proxy until cadence or FIT/stream data is added.`,
       supportingLabel: hasCadence ? `${week.cadenceSpm} spm cadence` : 'cadence unavailable',
     }),
-    makeIndicator({
+    hasStreams && week.hrPaceDecouplingPct != null ? makeIndicator({
       id: 'decoupling',
-      label: hasStreams ? 'HR-pace decoupling' : 'Aerobic cost proxy',
+      label: 'HR-pace decoupling',
       unit: '%',
       direction: 'higherIsWorse',
-      values: baselineWeeks.map((item) => item.hrPaceDecouplingPct),
+      values: baselineWeeks.flatMap(item => item.dataCompleteness?.streams !== false && item.hrPaceDecouplingPct != null ? [item.hrPaceDecouplingPct] : []),
       current: week.hrPaceDecouplingPct,
-      formatter: (value) => `${value.toFixed(1)}%`,
-      detail: ({ deltaPct }) =>
-        hasStreams
-          ? `Cardiac drift is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct > 0 ? 'above' : 'below'} your rolling pattern after grade correction. This is only weighted heavily when it is unusual for you.`
-          : hasHeartRate
-            ? `Summary data does not include first-half and second-half streams, so this uses pace per heartbeat as a personal aerobic-cost proxy. It is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct > 0 ? 'above' : 'below'} your rolling pattern.`
-            : `Heart-rate streams were not available, so this signal is pace-derived only. Use it as a broad trend check, not true decoupling.`,
-      supportingLabel: hasHeartRate ? `${week.easyHeartRate} bpm easy HR` : 'heart-rate unavailable',
-    }),
+      formatter: value => `${value.toFixed(1)}%`,
+      detail: () => 'Moving-time-weighted change in speed per heartbeat between the first and second halves of recorded runs. Positive values mean lower efficiency in the second half.',
+    }) : null,
     makeIndicator({
       id: 'easyPace',
-      label: 'Easy pace at fixed HR',
+      label: 'Summary pace estimate',
       unit: 'sec/km',
       direction: 'higherIsWorse',
       values: baselineWeeks.map((item) => item.easyPaceSecPerKm),
       current: week.easyPaceSecPerKm,
       formatter: formatPace,
-      detail: ({ deltaPct }) =>
-        hasHeartRate
-          ? `At a familiar easy heart-rate band, pace is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct > 0 ? 'slower' : 'faster'} than your baseline. This separates fatigue from a hard workout that simply raised HR.`
-          : `Heart rate was not available in the import, so easy pace is estimated from your slower aerobic-looking runs. It is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct > 0 ? 'slower' : 'faster'} than your rolling pace baseline.`,
-      supportingLabel: hasHeartRate ? `${week.easyHeartRate} bpm anchor` : 'pace-only anchor',
+      detail: () => week.paceBasis ?? 'A pace estimate from run summaries with varying average heart rates.',
+      supportingLabel: hasHeartRate && week.easyHeartRate != null ? `${week.easyHeartRate} bpm average` : undefined,
     }),
     makeIndicator({
       id: 'threshold',
@@ -115,21 +106,18 @@ function analyzeWeek(weeks: WeeklyRunBlock[], index: number): WeeklyAnalysis {
         `Recent load pressure is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct > 0 ? 'above' : 'below'} your rolling norm. This matters most when movement economy and easy pace are also displaced.`,
       supportingLabel: `${Math.round(week.acuteLoad)} acute / ${Math.round(week.chronicLoad)} chronic`,
     }),
-    makeIndicator({
+    hasRecovery && week.hrvMs != null ? makeIndicator({
       id: 'recovery',
-      label: 'Recovery floor',
+      label: 'Recorded HRV',
       unit: 'ms',
       direction: 'lowerIsWorse',
-      values: baselineWeeks.map((item) => item.hrvMs),
+      values: baselineWeeks.flatMap(item => item.dataCompleteness?.recovery !== false && item.hrvMs != null ? [item.hrvMs] : []),
       current: week.hrvMs,
-      formatter: (value) => `${Math.round(value)} ms`,
-      detail: ({ deltaPct }) =>
-        hasRecovery
-          ? `HRV is ${Math.abs(deltaPct).toFixed(1)}% ${deltaPct < 0 ? 'below' : 'above'} your rolling baseline, with average sleep at ${week.sleepHours.toFixed(1)} hours. It is used as a supporting signal, not a diagnosis.`
-          : `The imported activity file did not include HRV or sleep, so this recovery signal is held neutral. Add Garmin health data or a recovery CSV later to activate it.`,
-      supportingLabel: hasRecovery ? `${week.sleepHours.toFixed(1)} h sleep` : 'not imported',
-    }),
-  ];
+      formatter: value => `${Math.round(value)} ms`,
+      detail: () => 'Average of available HRV readings.',
+      supportingLabel: week.sleepHours != null ? `${week.sleepHours.toFixed(1)} h sleep` : undefined,
+    }) : null,
+  ].filter((item): item is FatigueIndicator => item !== null);
 
   const riskScore = Math.round(
     indicators.reduce((total, indicator) => {
@@ -191,7 +179,8 @@ function getBaselineWeeks(weeks: WeeklyRunBlock[], index: number): WeeklyRunBloc
   return weeks.slice(0, Math.min(WINDOW_SIZE, weeks.length)).filter((item) => item.id !== weeks[index].id);
 }
 
-function makeIndicator(spec: IndicatorSpec): FatigueIndicator {
+function makeIndicator(spec: IndicatorSpec): FatigueIndicator | null {
+  if (!spec.values.length) return null;
   const baseline = median(spec.values);
   const spread = robustSpread(spec.values, baseline);
   const signedBadDelta = spec.direction === 'higherIsWorse' ? spec.current - baseline : baseline - spec.current;

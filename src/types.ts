@@ -15,16 +15,18 @@ export interface WeeklyRunBlock {
   chronicLoad: number;
   acuteLoad: number;
   acRatio: number;
+  /** Historical field name for the weekly summary pace estimate. HR is unconstrained. */
   easyPaceSecPerKm: number;
-  easyHeartRate: number;
+  paceBasis?: string;
+  easyHeartRate: number | null;
   thresholdPaceSecPerKm: number;
   strideLengthCm: number;
   cadenceSpm: number;
-  hrPaceDecouplingPct: number;
-  hrvMs: number;
-  sleepHours: number;
+  hrPaceDecouplingPct: number | null;
+  hrvMs: number | null;
+  sleepHours: number | null;
   elevationGainM: number;
-  qualitySessions: number;
+  qualitySessions: number | null;
   longRunKm: number;
   source: DataSource;
   sourceDetail?: string;

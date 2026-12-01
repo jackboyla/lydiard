@@ -22,7 +22,7 @@ export interface HrvTrend {
   upperMs?: number;
 }
 
-/** Input has one observation per wake date, as stored by the recovery importer. */
+/** Compare one provider at a time. A tie on the latest wake date leaves the source unresolved. */
 export function computeHrvTrend(observations: readonly RecoveryObservation[], asOf: string): HrvTrend {
   const start = addDays(asOf, -HRV_LOOKBACK_DAYS);
   const weekStart = addDays(asOf, 1 - AVERAGE_NIGHTS);
@@ -33,6 +33,8 @@ export function computeHrvTrend(observations: readonly RecoveryObservation[], as
   const latest = readings.reduce<RecoveryObservation | undefined>(
     (last, night) => !last || night.day > last.day ? night : last, undefined,
   );
+  if (latest && readings.some(night => night.day === latest.day && night.source !== latest.source))
+    return { asOf, status: 'insufficient', acuteNights: 0, baselineNights: 0 };
   const acute: number[] = [];
   const baseline: number[] = [];
   for (const night of readings) {

@@ -1,3 +1,4 @@
+import type { workoutIntent } from '../data/weeklyEvidence';
 import { hrvLoadGuidance, type HrvTrend } from './recoveryTrend';
 import { buildHeartRateDurationProfile } from './heartRateDuration';
 
@@ -47,6 +48,7 @@ export interface CoachActivitySummary {
   powerDevice?: string;
   heartRateDevice?: string;
   effortKind?: EvidenceKind;
+  recordedIntent?: ReturnType<typeof workoutIntent>;
   /** 0..1: quality/maximality of this activity as physiology evidence. */
   evidenceQuality?: number;
   streams?: CoachActivityStreams;
@@ -263,6 +265,7 @@ export interface HrCostResult {
 }
 
 export interface SessionStressAssessment {
+  recordedIntent?: CoachActivitySummary['recordedIntent'];
   activityId: string;
   activityDate: string;
   durationSec: number;
@@ -406,13 +409,13 @@ export interface RecentTrainingWeek {
   hardStress: number;
   qualitySessionCount?: number;
   longRunMinutes: number;
-  absorbed: boolean;
+  absorbed: boolean | null;
   emergencyReduction?: boolean;
 }
 
 export interface PlanningStateInput {
   hrvTrendStatus?: HrvTrend['status'];
-  observedState?: { state: 'green' | 'amber' | 'red'; reasons: string[] };
+  observedState?: { state: 'green' | 'amber' | 'red' | 'unknown'; reasons: string[] };
   weekStart: string;
   profile: CoachProfile;
   physiology?: PhysiologyEstimate;
@@ -437,7 +440,7 @@ export interface PlannedDay {
 export interface LydiardWeekPlan {
   weekStart: string;
   status: 'proposed';
-  currentState: 'green' | 'amber' | 'red';
+  currentState: 'green' | 'amber' | 'red' | 'unknown';
   currentStateExplanation: string;
   phase: LydiardPhase;
   phaseOverrideReason?: string;
@@ -1463,6 +1466,7 @@ export function scoreLydiardSession(input: SessionScoringInput): SessionStressAs
 
   return {
     activityId: activity.id,
+    recordedIntent: activity.recordedIntent,
     activityDate: activity.startDate,
     durationSec: Math.round(durationSec),
     effectiveCriticalPower: cp,
@@ -1929,6 +1933,10 @@ function assessPlanningReadiness(input: PlanningStateInput): PlanningReadiness {
       stressRatio,
     };
   }
+  if (input.observedState?.state === 'unknown') {
+    return { state: 'unknown', explanation: 'Recent subjective recovery is unknown.', reasons: input.observedState.reasons,
+      painConcern: false, absorbedWeeks: consecutiveAbsorbed, stressRatio };
+  }
   return {
     state: 'green',
     explanation: consecutiveAbsorbed >= 2
@@ -1955,7 +1963,7 @@ function targetWeeklyMinutes(
   if (readiness.state === 'red') factor = 0.58;
   else if (readiness.state === 'amber') factor = 0.86;
   else if (input.profile.weekInLoadCycle === 3) factor = 0.85;
-  else if (readiness.absorbedWeeks >= 2) factor = 1.04;
+  else if (readiness.state === 'green' && readiness.absorbedWeeks >= 2) factor = 1.04;
   if (phase === 'coordination') factor = Math.min(factor, 0.82);
   if (phase === 'recovery_regeneration') factor = Math.min(factor, 0.65);
   const proposed = Math.max(90, roundToFive(Math.min(maximum, stableBase * factor)));
@@ -2441,10 +2449,7 @@ function isRunningPlanSession(session: PlannedSession): boolean {
 }
 
 export function isHardTrainingRun(assessment: SessionStressAssessment): boolean {
-  const hardSeconds = assessment.powerZoneTime
-    .filter((zone) => zone.zone === 'threshold' || zone.zone === 'vo2_anaerobic')
-    .reduce((total, zone) => total + zone.seconds, 0);
-  return hardSeconds >= 8 * 60 || (assessment.externalStress.intensityFactor ?? 0) >= 0.88 || (assessment.externalStress.hardStress ?? 0) > 0;
+  return assessment.recordedIntent === 'declared_quality' || assessment.recordedIntent === 'repeated_work_laps';
 }
 
 function isConsequentialQuality(session: PlannedSession): boolean {
@@ -2485,7 +2490,9 @@ export function evaluatePlannedVsActual(input: PostRunEvaluationInput): PostRunE
   if (gaitConcern || pain >= 5 || illness) verdict = 'pain_injury_concern';
   else if ((majorDoseOverrun && (veryHighHr || lateDrop || subjectivelyHigh)) || subjectivelyExtreme || (veryHighHr && lateDrop)) verdict = 'excessive';
   else if (moderateDoseOverrun || elevatedHr || veryHighHr || lateDrop || highDecoupling || subjectivelyHigh) verdict = 'productive_but_costly';
-  else if (!essentialData && !feedback) verdict = 'inconclusive';
+  else if (!essentialData || !feedback || [feedback.painDuring, feedback.painAfter, feedback.energy,
+    feedback.legs, feedback.sessionFeel, feedback.perceivedCost, feedback.rpe].every(value => value === undefined))
+    verdict = 'inconclusive';
   else verdict = 'absorbed';
 
   const evidence: string[] = [];

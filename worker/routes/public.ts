@@ -1,3 +1,4 @@
+import { recoveryReadCtes } from '../recoveryQuery';
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { ActivityDetail, BestEffortDistance, BestEffortEntry, RecoveryNight, SyncStatus, WeeklyAnalysis } from '../../src/types';
@@ -13,7 +14,6 @@ import {
   getCounts,
   getDateRange,
   getDailyCheckins,
-  getDailyRecoveries,
   getGymSessions,
   getStrengthSets,
   getGymSetState,
@@ -112,13 +112,20 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
   });
 
   app.get('/recovery', async (c) => {
-    const recoveries = await getDailyRecoveries(c.env.lydiard, {
-      from: normalizeFrom(c.req.query('from')),
-      to: normalizeTo(c.req.query('to')),
-    });
-    const nights: RecoveryNight[] = recoveries
-      .filter((night) => night.sleepDurationMin !== undefined || night.hrvRmssdMs !== undefined)
-      .map((night) => ({ day: night.day, source: night.source, sleepMin: night.sleepDurationMin, hrvMs: night.hrvRmssdMs }));
+    // The Log displays one night per day. Complementary provider readings can
+    // coexist; disagreement about the same metric leaves that chart point empty.
+    const { results } = await c.env.lydiard.prepare(`
+      WITH ${recoveryReadCtes('day BETWEEN ?1 AND ?2')}
+      SELECT day, group_concat(source, ', ') AS source,
+        CASE WHEN count(DISTINCT sleepDurationMin)=1 THEN min(sleepDurationMin) END AS sleepMin,
+        CASE WHEN count(DISTINCT hrvRmssdMs)=1 THEN min(hrvRmssdMs) END AS hrvMs
+      FROM current_recovery WHERE sleepDurationMin IS NOT NULL OR hrvRmssdMs IS NOT NULL
+      GROUP BY day ORDER BY day`)
+      .bind(normalizeFrom(c.req.query('from')) ?? '0001-01-01', normalizeTo(c.req.query('to')) ?? '9999-12-31')
+      .all<{ day: string; source: string; sleepMin: number | null; hrvMs: number | null }>();
+    const nights: RecoveryNight[] = results.map(row => ({
+      ...row, sleepMin: row.sleepMin ?? undefined, hrvMs: row.hrvMs ?? undefined,
+    }));
     return c.json({ nights });
   });
 

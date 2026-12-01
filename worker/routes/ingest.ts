@@ -269,6 +269,7 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
       return c.json({ error: 'Request body must be JSON.' }, 400);
     }
 
+    if (payload.replace) return c.json({error: 'Recovery imports preserve prior observations.'},400);
     const records = payload.records ?? [];
     if (records.length === 0) {
       return c.json({ error: 'No recovery records provided.' }, 400);
@@ -287,14 +288,15 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
         return c.json({ error }, 400);
       }
       const day = record.day.trim();
-      if (seen.has(day)) {
+      const sourceDay = JSON.stringify([record.source?.trim() || defaultSource,day]);
+      if (seen.has(sourceDay)) {
         return c.json({ error: `Duplicate recovery day: ${day}.` }, 400);
       }
-      seen.add(day);
+      seen.add(sourceDay);
       clean.push(normalizeRecoveryRecord(record, defaultSource));
     }
 
-    await upsertDailyRecoveries(c.env.lydiard, clean, Boolean(payload.replace));
+    await upsertDailyRecoveries(c.env.lydiard, clean);
 
     return c.json({
       ok: true,

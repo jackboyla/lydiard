@@ -4,7 +4,8 @@
 // so it can run unchanged in the Cloudflare Worker AND the React frontend.
 // The CSV/papaparse import path lives in ./importActivities and re-exports from here.
 
-import type { DataSource, WeeklyRunBlock } from '../types';
+import { workoutIntent } from './weeklyEvidence';
+import type { ActivityLap, DataSource, WeeklyRunBlock } from '../types';
 
 export interface ImportedActivity {
   id: string;
@@ -22,10 +23,12 @@ export interface ImportedActivity {
   sleepHours?: number;
   /**
    * True first-half/second-half HR-pace decoupling (%) derived from activity
-   * streams. When present it replaces the summary aerobic-cost proxy in the
-   * weekly rollup and flips dataCompleteness.streams to true for that week.
+   * streams. The weekly rollup weights available signed readings by moving time.
    */
   decouplingPct?: number;
+  localDay?: string;
+  declaredWorkoutType?: string | null;
+  laps?: ActivityLap[];
 }
 
 export interface ImportedTrainingData {
@@ -109,7 +112,7 @@ function activitiesToWeeklyBlocks(
   const grouped = new Map<string, ImportedActivity[]>();
 
   sorted.forEach((activity) => {
-    const weekId = toWeekId(activity.date);
+    const weekId = toWeekId(activity.localDay ? parseWeekId(activity.localDay) : activity.date);
     const existing = grouped.get(weekId) ?? [];
     existing.push(activity);
     grouped.set(weekId, existing);
@@ -118,15 +121,12 @@ function activitiesToWeeklyBlocks(
   const allPaces = sorted.map(activityPace).filter(isFinitePositive);
   const allHeartRates = sorted.map((activity) => activity.averageHeartRate).filter(isUsefulHeartRate);
   const allCadences = sorted.map((activity) => activity.averageCadenceSpm).filter(isFinitePositive);
-  const allLoads = sorted.map((activity) => activity.relativeEffort).filter(isFinitePositive);
   const medianHeartRate = percentile(allHeartRates, 0.5) ?? 140;
   const easyHeartRateCeiling = percentile(allHeartRates, 0.55) ?? medianHeartRate;
   const medianPace = percentile(allPaces, 0.5) ?? 300;
   const fastPaceCutoff = percentile(allPaces, 0.25) ?? medianPace * 0.92;
-  const hardLoadCutoff = percentile(allLoads, 0.75);
   const hasHeartRate = allHeartRates.length >= Math.max(3, sorted.length * 0.25);
-  const hasCadence = allCadences.length >= Math.max(3, sorted.length * 0.25);
-  const hasRecovery = sorted.some((activity) => activity.hrvMs || activity.sleepHours);
+
 
   let thresholdWindowStart = 0;
   let thresholdWindowEnd = 0;
@@ -140,7 +140,7 @@ function activitiesToWeeklyBlocks(
       easyActivities
         .filter((activity) => isUsefulHeartRate(activity.averageHeartRate))
         .map((activity) => [activity.averageHeartRate as number, activity.movingTimeSec] as const),
-    ) ?? medianHeartRate;
+    );
     const cadenceSpm =
       weightedAverage(
         weekActivities
@@ -150,14 +150,14 @@ function activitiesToWeeklyBlocks(
       percentile(allCadences, 0.5) ??
       180;
     const strideLengthCm = Math.round(6000000 / (easyPace * cadenceSpm));
-    const qualitySessions = weekActivities.filter((activity) =>
-      isQualitySession(activity, fastPaceCutoff, hardLoadCutoff),
-    ).length;
+    const intents = weekActivities.map(activity => workoutIntent(activity.name, activity.laps, activity.declaredWorkoutType));
+    const identifiedQuality = intents.filter(intent => intent === 'declared_quality' || intent === 'repeated_work_laps').length;
+    const qualitySessions = intents.includes('unclassified') ? null : identifiedQuality;
     const relativeEffortLoad = sum(weekActivities.map((activity) => activity.relativeEffort ?? 0));
     const trainingLoad =
       relativeEffortLoad > 0
         ? Math.round(relativeEffortLoad)
-        : Math.round(totalDistance * 4.8 + sum(weekActivities.map((activity) => activity.elevationGainM)) * 0.025 + qualitySessions * 35);
+        : Math.round(totalDistance * 4.8 + sum(weekActivities.map((activity) => activity.elevationGainM)) * 0.025 + identifiedQuality * 35);
     const weekStart = parseWeekId(weekId);
     const weekEnd = new Date(weekStart);
     weekEnd.setDate(weekEnd.getDate() + 7);
@@ -178,22 +178,23 @@ function activitiesToWeeklyBlocks(
         weekActivities
           .filter((activity) => isFinitePositive(activity.hrvMs))
           .map((activity) => [activity.hrvMs as number, 1] as const),
-      ) ?? 70;
+      );
     const sleepHours =
       weightedAverage(
         weekActivities
           .filter((activity) => isFinitePositive(activity.sleepHours))
           .map((activity) => [activity.sleepHours as number, 1] as const),
-      ) ?? 7;
+      );
 
-    // Prefer true stream-derived decoupling (moving-time weighted) when available,
-    // otherwise fall back to the summary aerobic-cost proxy (pace per heartbeat).
+    const weekHasHeartRate = weekActivities.some(activity => isUsefulHeartRate(activity.averageHeartRate));
+    const weekHasCadence = weekActivities.some(activity => isFinitePositive(activity.averageCadenceSpm));
+    const hasRecovery = hrvMs !== undefined || sleepHours !== undefined;
     const streamDecoupling = weightedAverage(
       weekActivities
-        .filter((activity) => isFinitePositive(activity.decouplingPct))
+        .filter((activity) => Number.isFinite(activity.decouplingPct) && activity.movingTimeSec > 0)
         .map((activity) => [activity.decouplingPct as number, activity.movingTimeSec] as const),
     );
-    const weekHasStreams = weekActivities.some((activity) => isFinitePositive(activity.decouplingPct));
+    const weekHasStreams = streamDecoupling !== undefined;
 
     return {
       id: weekId,
@@ -204,16 +205,17 @@ function activitiesToWeeklyBlocks(
       durationHours: Number((totalMovingTime / 3600).toFixed(1)),
       trainingLoad,
       easyPaceSecPerKm: Math.round(easyPace),
-      easyHeartRate: Math.round(easyHeartRate),
+      paceBasis: "Summary pace estimate from selected lower-HR or slower runs. HR is unconstrained.",
+      easyHeartRate: easyHeartRate === undefined ? null : Math.round(easyHeartRate),
       thresholdPaceSecPerKm: Math.round(thresholdPace),
       strideLengthCm,
       cadenceSpm: Math.round(cadenceSpm),
       hrPaceDecouplingPct:
         streamDecoupling !== undefined
           ? Number(streamDecoupling.toFixed(1))
-          : Number(((easyPace / easyHeartRate) * 3).toFixed(1)),
-      hrvMs: Math.round(hrvMs),
-      sleepHours: Number(sleepHours.toFixed(1)),
+          : null,
+      hrvMs: hrvMs === undefined ? null : Math.round(hrvMs),
+      sleepHours: sleepHours === undefined ? null : Number(sleepHours.toFixed(1)),
       elevationGainM: Math.round(sum(weekActivities.map((activity) => activity.elevationGainM))),
       qualitySessions,
       longRunKm: Math.round(Math.max(...weekActivities.map((activity) => activity.distanceKm))),
@@ -221,12 +223,12 @@ function activitiesToWeeklyBlocks(
       sourceDetail: fileName,
       activityCount: weekActivities.length,
       dataCompleteness: {
-        heartRate: hasHeartRate,
-        cadence: hasCadence,
+        heartRate: weekHasHeartRate,
+        cadence: weekHasCadence,
         recovery: hasRecovery,
         streams: weekHasStreams,
       },
-      notes: buildWeekNotes(hasHeartRate, hasCadence, hasRecovery),
+      notes: buildWeekNotes(weekHasHeartRate, weekHasCadence, hasRecovery),
     };
   });
 
@@ -285,7 +287,7 @@ function buildWarnings(activities: ImportedActivity[], weeks: WeeklyRunBlock[]):
   const hasStreams = weeks.some((week) => week.dataCompleteness?.streams);
 
   if (!hasHeartRate) {
-    warnings.push('No heart-rate column was detected, so fixed-HR pace uses a pace-only proxy.');
+    warnings.push('No heart-rate column was detected. The pace estimate uses run summaries.');
   }
 
   if (!hasCadence) {
@@ -293,7 +295,7 @@ function buildWarnings(activities: ImportedActivity[], weeks: WeeklyRunBlock[]):
   }
 
   if (!hasRecovery) {
-    warnings.push('No HRV or sleep columns were detected, so recovery is held neutral.');
+    warnings.push('No HRV or sleep readings were found.');
   }
 
   if (weeks.length < 8) {
@@ -330,25 +332,7 @@ function buildWeekNotes(hasHeartRate: boolean, hasCadence: boolean, hasRecovery:
 }
 
 function isRunningActivity(activity: ImportedActivity): boolean {
-  const text = `${activity.type} ${activity.name}`.toLowerCase();
-  return text.includes('run') || text.includes('jog') || text.includes('race');
-}
-
-function isQualitySession(activity: ImportedActivity, fastPaceCutoff: number, hardLoadCutoff?: number): boolean {
-  const name = activity.name.toLowerCase();
-  const knownQuality = ['race', 'tempo', 'threshold', 'interval', 'workout', 'session', 'fartlek'].some((term) =>
-    name.includes(term),
-  );
-
-  if (knownQuality) {
-    return true;
-  }
-
-  if (hardLoadCutoff && activity.relativeEffort && activity.relativeEffort >= hardLoadCutoff) {
-    return true;
-  }
-
-  return activity.distanceKm >= 3 && activityPace(activity) <= fastPaceCutoff;
+  return /run|jog/i.test(activity.type);
 }
 
 export function isUsefulHeartRate(value?: number): value is number {

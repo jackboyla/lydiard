@@ -155,13 +155,13 @@ export interface CoachContextData {
     explanation: string;
   };
   observedState: {
-    state: 'green' | 'amber' | 'red';
+    state: 'green' | 'amber' | 'red' | 'unknown';
     reasons: string[];
     elevatedHeartRateCostRuns: number;
     deterioratingRuns: number;
-    maxRecentPain: number;
-    alteredGait: boolean;
-    illnessSuspected: boolean;
+    maxRecentPain: number | null;
+    alteredGait: boolean | null;
+    illnessSuspected: boolean | null;
     recoveryState: RecoverySummary['state'];
     recoverySuppressedDays: number;
     systemicIllnessSignal: boolean;

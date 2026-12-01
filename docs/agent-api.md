@@ -1,68 +1,30 @@
-# Agent API — query your training from ChatGPT (or any agent)
+# Training evidence API
 
-Lydiard's Cloudflare Worker serves both the phone-accessible web app and a small,
-**API-key-secured** REST surface designed for AI agents. It reads the same D1 store the map,
-training log, and dashboard use, so an agent can analyze any time period, discuss a plan, and publish
-an agreed 1–12 week training plan into the same Plan section used by the web app.
+Import the Worker's public `/openapi.json` into a Custom GPT Action and configure API key authentication with a Bearer header. The private Lydiard Training Log connector exposes the evidence operations directly. The Worker reads the same D1 records as the app and opens an archived activity file only on request.
 
-- **Base URL:** `https://lydiard.<your-subdomain>.workers.dev`
-- **Auth:** every `/api/agent/*` call needs `Authorization: Bearer <AGENT_API_KEY>`
-- **OpenAPI:** `GET /openapi.json` (no auth) — import this as a ChatGPT Custom GPT **Action**
+All paths below start with `/api/agent`. Use ISO calendar dates for `from` and `to`. Follow opaque cursors with the same filters and resolution until `nextCursor` is null. A null value or an absent subjective report means unknown.
 
-## Endpoints
-
-| Method + path | Purpose |
+| Read | What it returns |
 | --- | --- |
-| `GET /api/agent/plan-context?from&to` | **Start here.** One bundle: latest-week risk, acute/chronic load status, a weekly trend, and planning instructions. |
-| `GET /api/agent/coach-context?asOf&weekStart&lookbackDays&horizonWeeks` | **Authoritative coach state.** Goals/constraints, physiology and confidence, current/future sessions, recent training responses, and pending adaptations. `horizonWeeks` supports 1–12. |
-| `GET /api/agent/expert-wisdom?source=all` | Read the version-controlled Scullion and Magness principle files. `source` may be `all`, `scullion`, or `magness`. |
-| `GET /api/agent/planned-sessions?from&to` | Read full execution detail for one existing plan week. The inclusive range is capped at seven dates to stay within GPT Action response limits. |
-| `GET /api/agent/risk?asOf` | Full fatigue analysis (risk score, severity, 6 indicators) for the latest week or the week at `asOf`. |
-| `GET /api/agent/weeks?from&to` | Weekly training features for a date range. |
-| `GET /api/agent/activities?from&to` | Per-activity metrics for a date range (no route geometry). |
-| `GET /api/agent/activities/{id}` | One run plus compact source-device laps for detailed session/rep review. |
-| `POST /api/agent/plans` | Publish a conversationally agreed, fully structured 1–12 week plan. This is explicitly consequential and writes accepted sessions into Plan. |
-| `POST /api/agent/sync` | Legacy Strava sync trigger. Scheduled Garmin updates run from GitHub Actions. |
+| `/data-coverage?from&to` | Counts of activities with HR, power, charts, source samples, laps and feedback, plus days with recovery or check-ins and the gym session count. Request 1–31 dates. Activity and gym counts use UTC start dates. |
+| `/activities/history` | Activity summaries in UTC start-date and ID order. Dates are inclusive. Page size defaults to 30 and can reach 100. |
+| `/activities/{id}` and `/activities/{id}/laps` | One activity, its note, feedback and source references, or its device laps with calculated boundaries. |
+| `/activities/{id}/streams` | Stored chart points or archived source timestamps. Choose `resolution=raw` or `downsampled`, a comma-separated channel list and inclusive `startSec` and `endSec`. The limit controls page size, never sample frequency. Read the next cursor even on empty pages. |
+| `/activities/{id}/sources/{hash}` | The original bytes for this activity and source hash. Supports HTTP byte ranges. |
+| `/recovery-observations` and `/recovery-observations/{day}/versions` | Daily measurements by provider and dated versions with stored payloads. |
+| `/daily-checkins`, `/activity-feedback`, `/activities/{id}/feedback` | Subjective reports, notes and feedback. |
+| `/gym-sessions` and `/gym-sessions/{id}/sets` | Strength history and recorded exercise details. |
+| `/weeks` | Weekly totals and measurement coverage. |
 
-`from` / `to` / `asOf` accept `YYYY-MM-DD`. Ranges are inclusive.
+For a workout review, start with the activity and laps. Request samples for the reps in question. Compare the day’s feedback and subsequent recovery observations. A stored chart may contain interpolated values. The raw sample endpoint identifies archived channels and units and reports when an archive is unavailable. New Garmin imports still store chart streams. For runs needing original resolution, the smallest extension is to attach that run’s FIT and time-series export to the existing private bucket during import.
 
-## Use it in a Custom GPT
+Earlier endpoints remain available for existing clients. The OpenAPI specification lists their contracts.
 
-**Option A — Custom GPT Action (most native).** In a Custom GPT → *Actions* → *Import from URL*,
-paste `https://lydiard.<your-subdomain>.workers.dev/openapi.json`. Set Authentication to
-*API Key → Bearer* and paste your `AGENT_API_KEY`. Re-import the schema after deploying endpoint
-changes. The publish operation is marked consequential, so ChatGPT asks for confirmation before it
-writes.
+## Read costs
 
-Add instructions along these lines to the GPT:
+A local D1 test with 3,216 historical IDs read 32 rows for a 30-activity page late in the date range. In the seeded UI fixture, 30 activity summaries used 12,389 response bytes, 30 recovery observations used 26,226 bytes and 50 stored chart timestamps used 8,394 bytes (uncompressed JSON). Notes and channel counts affect payload size.
 
-> For planning, first call `getExpertWisdom` and `getCoachContext`, setting `horizonWeeks` to the
-> number of weeks I requested. Ground recommendations in my saved goal and constraints, current
-> physiology/confidence, recent weeks, recent run responses, feedback, and existing future plan.
-> Apply Scullion and Magness as principles rather than copying elite or context-specific examples.
-> Discuss the proposal with me and revise it conversationally. Do not call `publishTrainingPlan`
-> until I explicitly agree to save the plan. Every run must have a date, duration, optional distance
-> and evidence-supported targets, ordered warm-up/main-set/recovery/cool-down steps, intent, why it
-> belongs now, fallback, and clear rules for adjusting it based on fatigue, pain, conditions, or the
-> preceding training response. On publication, use the profile version and context timestamp from
-> `getCoachContext` plus a new stable request ID. If publication returns a profile conflict, refresh
-> context, explain what changed, and revise before asking to save again.
-
-The GPT-facing coach context is compact by design so a production response stays below ChatGPT
-Actions' 100,000-character payload limit. It preserves goals, profile version, physiology, recent
-weeks/runs/responses, load, constraints, future-session summaries, and decision summaries. When a
-conversation needs the exact steps of an already stored workout, call `getPlannedSessions` for that
-single week rather than asking for the entire multi-week plan in one response.
-
-This keeps the conversation in ChatGPT while the API provides fresh evidence, source material, strict
-validation, idempotency, an audit record, and the final write into Plan. A publication supersedes only
-overlapping active future sessions; completed, skipped, cancelled, and historical records are retained.
-
-**Option B — raw fetch in the task prompt.** If you'd rather not add an Action, tell the task:
-
-> Fetch `https://lydiard.<your-subdomain>.workers.dev/api/agent/plan-context?from=2026-04-01`
-> with header `Authorization: Bearer <YOUR_KEY>`. Using the returned JSON (current risk, load
-> status, weekly trend), assess my injury risk and propose the next few weeks of training.
+For a late window in a 7.3 MB source file, the local R2 binding read 53,248 bytes in 11 requests to find the start. The next two pages each used two reads. Narrow the date range or page limit to reduce a response, and keep the returned source hash when paging through raw samples. These measurements cover the test data and bindings.
 
 ## One-time setup
 
@@ -103,12 +65,6 @@ let GitHub Actions run incremental updates. Normal hourly polls use a 7-day acti
 with
 `GARMIN_INCREMENTAL_DAYS` / `GARMIN_EXTRACT_START` / `GARMIN_EXTRACT_END` / `GARMIN_DATA_TYPES`
 available for override.
-
-For coaching questions, prefer `coach-context` over reconstructing zones or a plan from raw activities.
-The deterministic in-app generator still creates conservative one-to-three-week proposals. The Custom
-GPT can discuss and publish up to twelve weeks, and the Plan UI requests that full horizon. Later weeks
-should remain contingent on earlier training being absorbed; detailed per-session adaptation guidance
-is displayed alongside the workout steps, intent, fallback, and reasoning.
 
 ## Script ingest
 

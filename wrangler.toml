@@ -29,6 +29,10 @@ database_id = "bcee80a9-dd5f-4f1d-b78f-610fd4686b17"
 # and paste the returned id here before `npm run worker:deploy`.
 migrations_dir = "migrations"
 
+[[r2_buckets]]
+binding = "ACTIVITY_SOURCES"
+bucket_name = "lydiard-private-activity-sources"
+
 # Non-secret config. Secrets are set separately (see docs/agent-api.md):
 #   npx wrangler secret put STRAVA_CLIENT_SECRET
 #   npx wrangler secret put AGENT_API_KEY

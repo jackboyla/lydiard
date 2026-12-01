@@ -15,7 +15,7 @@
 //   GOOGLE_HEALTH_ACCESS_TOKEN    optional — use this token directly, skip refresh
 //   GOOGLE_HEALTH_USER            optional — API user id (default 'me')
 //   LYDIARD_BASE_URL              required — your Worker origin
-//   LYDIARD_INGEST_KEY | AGENT_API_KEY   ingest bearer token
+//   LYDIARD_INGEST_KEY   ingest bearer token
 //
 // Field paths below are taken from the Google Health API v4 discovery document
 // (health.googleapis.com/$discovery/rest?version=v4). Because this cannot be
@@ -40,14 +40,14 @@ const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
 const ghUser = process.env.GOOGLE_HEALTH_USER ?? 'me';
 const dryRun = process.argv.includes('--dry-run');
 const printRaw = process.argv.includes('--print-raw');
-const replace = process.argv.includes('--replace');
+if (process.argv.includes('--replace')) throw new Error('Recovery imports preserve prior observations.');
 const quiet = process.argv.includes('--quiet');
 
 const to = dateArg('--to') ?? isoDay(new Date());
 const from = dateArg('--from') ?? isoDay(new Date(Date.parse(`${to}T00:00:00Z`) - 35 * DAY_MS));
 
 if (!ingestKey && !dryRun && !printRaw) {
-  throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY (or use --dry-run/--print-raw).');
+  throw new Error('Set LYDIARD_INGEST_KEY (or use --dry-run/--print-raw).');
 }
 
 // data type id (kebab-case for the endpoint) → snake_case name used in filters.
@@ -79,15 +79,8 @@ async function main(): Promise<void> {
   } else {
     const token = await accessToken();
     for (const [key, spec] of Object.entries(TYPES)) {
-      // Fetch each type independently so one unsupported filter surfaces a
-      // warning instead of aborting the whole import.
-      try {
-        raw[key] = await fetchDataPoints(token, spec, from, to);
-        if (!quiet) console.log(`fetched ${raw[key].length} ${spec.id} dataPoints`);
-      } catch (error) {
-        raw[key] = [];
-        console.error(`WARN ${spec.id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      raw[key] = await fetchDataPoints(token, spec, from, to);
+      if (!quiet) console.log(`fetched ${raw[key].length} ${spec.id} dataPoints`);
     }
   }
 
@@ -109,12 +102,39 @@ async function main(): Promise<void> {
     return record;
   };
 
+  // Keep the provider record, including its provenance, calculation method
+  // and timezone. Stable ordering avoids new revisions after a page reorder.
+  for (const [channel, points] of Object.entries(raw)) {
+    for (const point of points.sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
+      const field = TYPES[channel].id.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+      const value = obj(point[field]);
+      if (!value) continue;
+      const day = channel === 'sleep' ? wakeDate(value) : googleDate(value.date);
+      if (!day || day < from || day > to) continue;
+      const r = ensure(day);
+      r.raw ??= {};
+      const channels = (r.raw.googleHealthPoints ??= {}) as Record<string, GHDataPoint[]>;
+      (channels[channel] ??= []).push(point);
+    }
+  }
+
   mapSleep(raw.sleep, ensure);
   mapDaily(raw.hrv, 'dailyHeartRateVariability', ensure, (v, r) => {
     const hrv = num(v.averageHeartRateVariabilityMilliseconds);
     if (hrv !== undefined) r.hrvRmssdMs = round(hrv, 1);
   });
-  mapDaily(raw.restingHr, 'dailyRestingHeartRate', ensure, (v, r) => (r.restingHrBpm = num(v.beatsPerMinute)));
+  for (const record of byDay.values()) {
+    const points = (record.raw?.googleHealthPoints as Record<string, GHDataPoint[]> | undefined)?.restingHr ?? [];
+    const readings = points.map((dp) => obj(dp.dailyRestingHeartRate)).filter((v) => v !== undefined);
+    const values = [...new Set(readings.map((v) => num(v.beatsPerMinute)).filter((v) => v !== undefined))];
+    if (values.length === 1 && values[0] > 0 && values[0] <= 250) record.restingHrBpm = values[0];
+    if (record.raw && readings.length) {
+      record.raw.restingHrConflict = values.length > 1;
+      record.raw.restingHrCalculationMethods = [
+        ...new Set(readings.map((v) => obj(v.dailyRestingHeartRateMetadata)?.calculationMethod ?? 'unknown')),
+      ].sort();
+    }
+  }
   mapDaily(raw.respiratoryRate, 'dailyRespiratoryRate', ensure, (v, r) => {
     r.respiratoryRate = num(v.breathsPerMinute) ?? num(v.breathsPerMinuteAvg);
   });
@@ -141,15 +161,20 @@ async function main(): Promise<void> {
   }
 
   if (dryRun) {
-    console.log(JSON.stringify({ dryRun: true, from, to, records: records.length, sample: records.slice(-3) }, null, 2));
+    console.log(
+      JSON.stringify({ dryRun: true, from, to, records: records.length, sample: records.slice(-3) }, null, 2),
+    );
     // One line per night, for checking the mapping against the Google Health app.
     for (const r of records) {
-      console.log(`${r.day}  sleep ${r.sleepDurationMin ?? '-'} min  hrv ${r.hrvRmssdMs ?? '-'} ms  rhr ${r.restingHrBpm ?? '-'} bpm`);
+      console.log(
+        `${r.day}  sleep ${r.sleepDurationMin ?? '-'} min  hrv ${r.hrvRmssdMs ?? '-'} ms  rhr ${r.restingHrBpm ?? '-'} bpm`,
+      );
     }
     return;
   }
 
-  const result = await postRecords(records);
+  for (let i = 0; i < records.length; i += 4) await postRecords(records.slice(i, i + 4));
+  const result = { records: records.length };
   console.log(JSON.stringify({ ok: true, from, to, ...result }, null, 2));
 }
 
@@ -249,6 +274,16 @@ function describeError(label: string, status: number, text: string): string {
 
 // --- mappers (Google Health value shapes -> RecoveryObservation) -------------
 
+function wakeDate(value: Record<string, unknown>): string | undefined {
+  const interval = obj(value.interval);
+  if (!interval) return undefined;
+  const civil = googleDate(obj(interval.civilEndTime)?.date ?? interval.civilEndTime);
+  if (civil) return civil;
+  const end = ts(interval.endTime);
+  const offset = durationSec(interval.endUtcOffset);
+  return end !== undefined && offset !== undefined ? isoDay(new Date(end + offset * 1000)) : undefined;
+}
+
 function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObservation): void {
   // Keep the longest session per wake-day (the main sleep, not naps).
   const mainByDay = new Map<string, { durMin: number; value: Record<string, unknown> }>();
@@ -259,8 +294,8 @@ function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObserv
     const startMs = ts(interval.startTime);
     const endMs = ts(interval.endTime);
     if (startMs === undefined || endMs === undefined) continue;
-    const offsetSec = durationSec(interval.endUtcOffset) ?? durationSec(interval.startUtcOffset) ?? 0;
-    const wakeDay = isoDay(new Date(endMs + offsetSec * 1000)); // local wake date
+    const wakeDay = wakeDate(value);
+    if (!wakeDay || endMs <= startMs) continue;
     const durMin = (endMs - startMs) / 60000;
     const existing = mainByDay.get(wakeDay);
     if (!existing || durMin > existing.durMin) mainByDay.set(wakeDay, { durMin, value });
@@ -274,7 +309,7 @@ function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObserv
     if (startMs !== undefined) record.sleepStart = new Date(startMs).toISOString();
     if (endMs !== undefined) record.sleepEnd = new Date(endMs).toISOString();
 
-    const stage = { deep: 0, rem: 0, light: 0, awake: 0 };
+    const stage: Record<string, number> = {};
     let haveStages = false;
     const summary = obj(value.summary);
     if (summary) {
@@ -283,8 +318,7 @@ function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObserv
         const s = obj(rawStage);
         const min = s ? num(s.minutes) : undefined;
         if (!s || min === undefined) continue;
-        addStage(stage, String(s.type ?? ''), min);
-        haveStages = true;
+        haveStages = addStage(stage, String(s.type ?? ''), min) || haveStages;
       }
       const asleep = num(summary.minutesAsleep);
       const period = num(summary.minutesInSleepPeriod);
@@ -300,17 +334,21 @@ function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObserv
         const startStage = s ? ts(s.startTime) : undefined;
         const endStage = s ? ts(s.endTime) : undefined;
         if (!s || startStage === undefined || endStage === undefined) continue;
-        addStage(stage, String(s.type ?? ''), (endStage - startStage) / 60000);
-        haveStages = true;
+        haveStages = addStage(stage, String(s.type ?? ''), (endStage - startStage) / 60000) || haveStages;
       }
     }
 
     if (haveStages) {
-      record.deepSleepMin = Math.round(stage.deep);
-      record.remSleepMin = Math.round(stage.rem);
-      record.lightSleepMin = Math.round(stage.light);
-      if (record.awakeMin === undefined) record.awakeMin = Math.round(stage.awake);
-      if (record.sleepDurationMin === undefined) record.sleepDurationMin = Math.round(stage.deep + stage.rem + stage.light);
+      if (stage.deep !== undefined) record.deepSleepMin = Math.round(stage.deep);
+      if (stage.rem !== undefined) record.remSleepMin = Math.round(stage.rem);
+      if (stage.light !== undefined) record.lightSleepMin = Math.round(stage.light);
+      if (stage.awake !== undefined && record.awakeMin === undefined) record.awakeMin = Math.round(stage.awake);
+      if (
+        record.sleepDurationMin === undefined &&
+        (stage.asleep !== undefined || [stage.deep, stage.rem, stage.light].every((v) => v !== undefined))
+      ) {
+        record.sleepDurationMin = Math.round(stage.asleep ?? stage.deep + stage.rem + stage.light);
+      }
     }
     if (record.timeInBedMin === undefined && startMs !== undefined && endMs !== undefined) {
       record.timeInBedMin = Math.round((endMs - startMs) / 60000);
@@ -321,12 +359,11 @@ function mapSleep(points: GHDataPoint[], ensure: (day: string) => RecoveryObserv
   }
 }
 
-function addStage(acc: { deep: number; rem: number; light: number; awake: number }, type: string, minutes: number): void {
-  const t = type.toUpperCase();
-  if (t.includes('DEEP')) acc.deep += minutes;
-  else if (t.includes('REM')) acc.rem += minutes;
-  else if (t.includes('LIGHT')) acc.light += minutes;
-  else if (t.includes('AWAKE') || t.includes('WAKE')) acc.awake += minutes;
+function addStage(acc: Record<string, number>, type: string, minutes: number): boolean {
+  const key = type.toLowerCase().split('_').pop();
+  if (!key || !['deep', 'rem', 'light', 'awake', 'asleep'].includes(key) || minutes < 0) return false;
+  acc[key] = (acc[key] ?? 0) + minutes;
+  return true;
 }
 
 function mapDaily(
@@ -340,7 +377,20 @@ function mapDaily(
     if (!value) continue;
     const day = googleDate(value.date);
     if (!day) continue;
-    apply(value, ensure(day));
+    const record = ensure(day);
+    const candidate: RecoveryObservation = { day, source: record.source };
+    apply(value, candidate);
+    for (const [key, reading] of Object.entries(candidate)) {
+      if (key === 'day' || key === 'source' || reading == null) continue;
+      const fields = record as unknown as Record<string, unknown>;
+      const conflicts = (record.raw?.conflictingFields ?? []) as string[];
+      if (conflicts.includes(key)) continue;
+      if (fields[key] !== undefined && fields[key] !== reading) {
+        delete fields[key];
+        record.raw ??= {};
+        record.raw.conflictingFields = [...conflicts, key];
+      } else fields[key] = reading;
+    }
   }
 }
 
@@ -350,7 +400,7 @@ async function postRecords(records: RecoveryObservation[]): Promise<Record<strin
   const res = await fetch(`${baseUrl}/api/ingest/daily-recovery`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${ingestKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source: 'fitbit', replace, records }),
+    body: JSON.stringify({ source: 'fitbit', records }),
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`Ingest failed: ${res.status} ${text}`);
@@ -411,7 +461,7 @@ function hasSignal(record: RecoveryObservation): boolean {
 }
 
 function num(value: unknown): number | undefined {
-  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : undefined;
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : undefined;
   return n !== undefined && Number.isFinite(n) ? n : undefined;
 }
 function str(value: unknown): string | undefined {
