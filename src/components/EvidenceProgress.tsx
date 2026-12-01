@@ -1,3 +1,4 @@
+import { difficultyRating } from '../data/checkinScale';
 import { useState, type FormEvent } from 'react';
 import type { ActivitySummary, DailyCheckin, RecoveryNight } from '../types';
 import { GoldenZone } from './GoldenZone';
@@ -194,7 +195,7 @@ function Alignment({ range, activities }: { range: string; activities: ActivityS
                 'Day',
                 'Recorded runs',
                 'Fatigue / 5',
-                'Leg freshness / 5',
+                'Heavy legs / 5',
                 'Sleep (min) · HRV (ms) · source',
                 'Notes',
               ].map((t) => (
@@ -215,7 +216,7 @@ function Alignment({ range, activities }: { range: string; activities: ActivityS
                       '—'}
                   </td>
                   <td>{p?.generalFatigue ?? '—'}</td>
-                  <td>{p?.legFreshness ?? '—'}</td>
+                  <td>{p?.legFreshness == null ? '—' : difficultyRating('legFreshness', p.legFreshness)}</td>
                   <td>
                     {nights
                       ?.map((n) =>

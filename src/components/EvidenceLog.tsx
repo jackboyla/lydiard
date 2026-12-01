@@ -1,3 +1,4 @@
+import { difficultyRating } from '../data/checkinScale';
 import { GAP_PRESERVING_CHART } from '../types';
 import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { mutationJson, saveActivityNote, savePlanDay } from '../data/api';
@@ -19,12 +20,12 @@ const RouteMap = lazy(() => import('./ActivityRouteMap'));
 const ratings = [
   ['generalFatigue', 'General fatigue', 'none', 'severe'],
   ['muscleSoreness', 'Muscle soreness', 'none', 'severe'],
-  ['legFreshness', 'Leg freshness', 'heavy', 'fresh'],
+  ['legFreshness', 'Heavy legs', 'fresh', 'very heavy'],
   ['stairHeaviness', 'Heavy legs on stairs', 'none', 'severe'],
-  ['energy', 'Energy', 'low', 'high'],
-  ['motivation', 'Motivation', 'low', 'high'],
+  ['energy', 'Lack of energy', 'energetic', 'exhausted'],
+  ['motivation', 'Lack of motivation', 'motivated', 'no motivation'],
   ['lifeStress', 'Life stress', 'low', 'high'],
-  ['sleepQuality', 'Sleep quality', 'poor', 'excellent'],
+  ['sleepQuality', 'Poor sleep', 'restful', 'very poor'],
   ['painLevel', 'Pain', 'none', 'severe'],
 ] as const;
 
@@ -83,7 +84,7 @@ export function DailyPulse({ onSave }: { onSave: () => void }) {
         <select name={key} defaultValue={prior?.[key] ?? ''}>
           <option value="">Unknown</option>
           {Array.from({ length: max - min + 1 }, (_, i) => i + min).map((v) => (
-            <option key={v} value={v}>
+            <option key={v} value={difficultyRating(key, v)}>
               {v}
               {v === min ? ' · ' + low : v === max ? ' · ' + high : ''}
             </option>

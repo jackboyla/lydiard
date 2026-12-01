@@ -1,3 +1,4 @@
+import { difficultyRating } from '../src/data/checkinScale';
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
 import { getDailyCheckin, type DailyCheckin } from './db';
@@ -342,30 +343,31 @@ function checkinPage(day: string, token: string, saved: DailyCheckin | null, err
     <main>
       <p class="eyebrow">Lydiard daily pulse</p>
       <h1>How are you absorbing the work?</h1>
-      <p class="intro">Five quick answers. Rest days count too.</p>
+      <p class="intro">Higher numbers mean more difficulty. Rest days count too.</p>
       ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
       <form method="post" action="/check-in/${encodeURIComponent(token)}">
-        ${ratingRow('legFreshness', 'Leg freshness', ['Cooked', 'Heavy', 'Okay', 'Good', 'Fresh'], values.legFreshness)}
-        ${ratingRow('energy', 'Overall energy', ['Empty', 'Low', 'Okay', 'Good', 'High'], values.energy)}
+        ${ratingRow('legFreshness', 'Heavy legs', ['Fresh', 'Slight', 'Moderate', 'Heavy', 'Very heavy'], values.legFreshness)}
+        ${ratingRow('energy', 'Lack of energy', ['Energetic', 'Slight', 'Moderate', 'Low energy', 'Exhausted'], values.energy)}
         ${ratingRow('painLevel', 'Pain / niggles', ['None', 'Mild', 'Moderate', 'Significant'], values.painLevel, 0)}
-        ${ratingRow('motivation', 'Motivation', ['None', 'Low', 'Okay', 'Good', 'High'], values.motivation)}
-        ${ratingRow('sleepQuality', 'Sleep quality', ['Poor', 'Weak', 'Okay', 'Good', 'Great'], values.sleepQuality)}
+        ${ratingRow('motivation', 'Lack of motivation', ['Motivated', 'Slight', 'Moderate', 'Low drive', 'No drive'], values.motivation)}
+        ${ratingRow('sleepQuality', 'Poor sleep', ['Restful', 'Slight', 'Moderate', 'Poor', 'Very poor'], values.sleepQuality)}
         <label class="note"><span>Anything else? <small>Optional</small></span><textarea name="note" maxlength="1000" rows="2" placeholder="One line is enough">${escapeHtml(saved?.note ?? '')}</textarea></label>
         <button type="submit">${saved ? 'Update today' : 'Save check-in'}</button>
       </form>
-      ${allowWhatsAppReply ? '<p class="reply-help">You can also reply in WhatsApp with five numbers: legs, energy, niggles (0–3), motivation, sleep. Example: <strong>4 4 0 4 5</strong></p>' : ''}
+      ${allowWhatsAppReply ? '<p class="reply-help">WhatsApp replies use the original order and scales. Higher means fresher legs, more energy, more pain (0–3), more motivation and better sleep. Example: <strong>4 4 0 4 5</strong></p>' : ''}
     </main>`, `${day} check-in`);
 }
 
 function ratingRow(name: string, label: string, labels: string[], selected: number | undefined, start = 1): string {
   return `<fieldset><legend>${escapeHtml(label)}</legend><div class="choices">${labels.map((text, index) => {
-    const value = index + start;
-    return `<label><input type="radio" name="${name}" value="${value}" ${selected === value ? 'checked' : ''} required><span><b>${value}</b><small>${escapeHtml(text)}</small></span></label>`;
+    const displayed = index + start;
+    const value = difficultyRating(name, displayed);
+    return `<label><input type="radio" name="${name}" value="${value}" ${selected === value ? 'checked' : ''} required><span><b>${displayed}</b><small>${escapeHtml(text)}</small></span></label>`;
   }).join('')}</div></fieldset>`;
 }
 
 function thanksPage(saved: DailyCheckin): string {
-  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your training log now includes your answers for ${escapeHtml(saved.day)}.</p><p class="summary">Legs ${saved.legFreshness}/5 · Energy ${saved.energy}/5 · Niggles ${painLabel(saved.painLevel ?? 0)} · Motivation ${saved.motivation}/5 · Sleep ${saved.sleepQuality}/5</p></main>`, 'Check-in saved');
+  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your training log now includes your answers for ${escapeHtml(saved.day)}.</p></main>`, 'Check-in saved');
 }
 
 function expiredPage(): string {

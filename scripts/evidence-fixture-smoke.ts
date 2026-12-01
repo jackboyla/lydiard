@@ -39,19 +39,22 @@ try {
   const fatigue = page.getByRole('combobox', { name: 'General fatigue', exact: true });
   await fatigue.selectOption((await fatigue.inputValue()) === '4' ? '3' : '4');
   await page.getByText('Symptoms and notes', { exact: true }).click();
+  const heavyLegs = page.getByRole('combobox', { name: 'Heavy legs', exact: true });
+  await heavyLegs.selectOption({ label: '5 · very heavy' });
+  assert.equal(await heavyLegs.inputValue(), '1');
   const linked = page.getByRole('combobox', { name: 'Related prior session' });
   await linked.selectOption({ index: 1 });
   const linkedId = await linked.inputValue();
   await page.getByRole('button', { name: 'Save check-in' }).click();
   await page.getByText('Check-in saved for ' + reportDay).waitFor();
-  assert.equal(
-    (
-      await (
-        await fetch(new URL('/api/checkins?from=' + reportDay + '&to=' + reportDay, base), { headers })
-      ).json()
-    ).checkins[0].precedingActivityId,
-    linkedId,
-  );
+  const saved = (
+    await (
+      await fetch(new URL('/api/checkins?from=' + reportDay + '&to=' + reportDay, base), { headers })
+    ).json()
+  ).checkins[0];
+  assert.equal(saved.precedingActivityId, linkedId);
+  assert.equal(saved.legFreshness, 1);
+  assert.ok([3, 4].includes(saved.generalFatigue));
   await page.goto(base.origin + '/?view=log&' + range + '&activity=' + run.id);
   const note = page.getByRole('textbox', { name: 'Workout note', exact: true });
   const original = await note.inputValue();
