@@ -79,8 +79,8 @@ Use `npm run garmin:import-db -- --no-replace` for incremental or historical imp
 Deriving weekly features from the full history also exceeds that limit, so importers do it
 themselves: page through `GET /api/ingest/weekly-feature-inputs` (follow `next` as
 `afterDate`/`afterId` query parameters), run `deriveStoredWeeklyFeatures`, then post
-`{ "source": "...", "weeks": [...] }` to `POST /api/ingest/weekly-features`. That request replaces
-the stored weeks (`"weeks": null` keeps them), updates sync status, and queues the coach review.
+`{ "source": "...", "weeks": [...] }` to `POST /api/ingest/weekly-features`. That request reconciles
+the stored weeks in one transaction. Repeating an identical import leaves existing weekly rows untouched. Passing `"weeks": null` keeps all stored weeks. The request also updates sync status and queues the coach review.
 
 ## Security notes
 

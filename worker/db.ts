@@ -2614,13 +2614,20 @@ export async function getStreams(db: D1Database, activityId: string): Promise<Ac
 export async function replaceWeeklyFeatures(db: D1Database, weeks: WeeklyRunBlock[]): Promise<void> {
   const now = new Date().toISOString();
   const statements = [
-    db.prepare('DELETE FROM weekly_features'),
-    ...weeks.map((week) =>
-      db
-        .prepare('INSERT INTO weekly_features (week_start, year, data, computed_at) VALUES (?1,?2,?3,?4)')
-        .bind(week.weekStart, week.year, JSON.stringify(week), now),
-    ),
+    db.prepare('DELETE FROM weekly_features WHERE week_start NOT IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(weeks.map(week => week.weekStart))),
   ];
+  // Keep the reconciliation atomic. Unchanged weeks cost no row writes on the
+  // twice-hourly poll, and multiple weeks share each D1 statement.
+  for (let i = 0; i < weeks.length; i += 32) {
+    statements.push(db.prepare(`
+      INSERT INTO weekly_features(week_start, year, data, computed_at)
+      SELECT json_extract(value,'$.weekStart'), json_extract(value,'$.year'), value, ?2
+      FROM json_each(?1) WHERE true
+      ON CONFLICT(week_start) DO UPDATE SET year=excluded.year, data=excluded.data, computed_at=excluded.computed_at
+      WHERE weekly_features.data IS NOT excluded.data OR weekly_features.year IS NOT excluded.year
+    `).bind(JSON.stringify(weeks.slice(i, i + 32)), now));
+  }
   await db.batch(statements);
 }
 
