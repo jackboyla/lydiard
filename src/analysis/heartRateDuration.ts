@@ -31,7 +31,7 @@ export interface HeartRateDurationProfile {
 
 /** Elapsed-time windows, without bridging pauses or missing HR. No summary maxima. */
 export function buildHeartRateDurationProfile(
-  activities: CoachActivitySummary[],
+  activities: Pick<CoachActivitySummary, 'id' | 'name' | 'sportType' | 'startDate' | 'maxHeartRate' | 'streams'>[],
   asOf: string,
   maxLookbackDays = 90,
 ): HeartRateDurationProfile {

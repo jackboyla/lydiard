@@ -1493,7 +1493,7 @@ export function scoreLydiardSession(input: SessionScoringInput): SessionStressAs
 
 /** Best measured rolling power at each supported duration for every recency period. */
 export function buildPowerDurationCurve(
-  assessments: SessionStressAssessment[],
+  assessments: Pick<SessionStressAssessment, 'activityId' | 'activityDate' | 'peaks'>[],
   asOf: string,
 ): PowerDurationPoint[] {
   const asOfMs = Date.parse(asOf);

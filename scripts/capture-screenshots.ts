@@ -34,7 +34,7 @@ const SHOTS: Shot[] = [
   // fix-44 is the newest seeded run: it carries streams and a note.
   { name: 'activity', url: '/?view=log&activity=fix-44', waitFor: '.activity-detail-page', settleMs: 3000 },
   { name: 'progress', url: '/?view=progress', waitFor: '.weekly-totals-hit', settleMs: 1500, scrollTo: '.weekly-totals-surface' },
-  { name: 'plan', url: '/?view=plan', waitFor: '.plan-view', settleMs: 1500 },
+  { name: 'golden-zone', url: '/?view=progress&tab=zones', waitFor: '#bakken-heading', scrollTo: '#bakken-heading' },
 ];
 
 // A phone shot is small enough to keep at 2x; a 2x desktop shot costs megabytes

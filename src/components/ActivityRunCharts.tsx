@@ -247,7 +247,7 @@ function LapProfileChart({
                 height={model.bottom + 28}
               />
               <rect
-                className={`lap-profile-bar zone-${bar.lap.zone.key}`}
+                className="lap-profile-bar"
                 x={bar.x}
                 y={bar.y}
                 width={bar.width}
@@ -265,7 +265,7 @@ function LapProfileChart({
       </div>
       {activeLap ? (
         <div className="lap-profile-detail" aria-live="polite">
-          <div className="lap-profile-detail-heading"><span>Selected split</span><strong>Split {activeLap.label}</strong><small>{activeLap.zone.label}</small></div>
+          <div className="lap-profile-detail-heading"><span>Selected split</span><strong>Split {activeLap.label}</strong></div>
           <dl>
             <div><dt>Distance</dt><dd>{formatLapDistance(activeLap.distanceKm)}</dd></div>
             <div><dt>Time</dt><dd>{formatLapDuration(activeLap.durationSec)}</dd></div>
@@ -368,7 +368,7 @@ function buildLapProfileModel(detail: ActivityDetail | null, laps: ActivityLapVi
       x: cursor + gap / 2,
       y: yForPace(lap.paceSecPerKm),
       width: Math.max(2, allocated - gap),
-      showLabel: allocated >= 22 || index === 0 || index === laps.length - 1 || lap.zone.key === 'strides',
+      showLabel: allocated >= 22 || index === 0 || index === laps.length - 1,
     };
     cursor += allocated;
     return bar;

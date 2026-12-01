@@ -291,7 +291,8 @@ function buildDailyLoad(sessions: SessionLoad[]): DailyLoadPoint[] {
   return out;
 }
 
-export function weeklyIntensityMinutes(sessions: SessionLoad[], thresholdPaceSecPerKm: number): number {
+export function weeklyIntensityMinutes(sessions: SessionLoad[], thresholdPaceSecPerKm: number): number | null {
+  if (sessions.some(session => !session.activity.lapProfile?.length)) return null;
   return Math.round(sessions.reduce((total, session) => total + intensitySecondsFromLapProfile(
     session.activity.lapProfile,
     thresholdPaceSecPerKm,

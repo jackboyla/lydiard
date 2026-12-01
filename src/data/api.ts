@@ -207,6 +207,10 @@ export function unsubscribeFromPush(endpoint: string): Promise<{ subscribed: boo
   return mutationJson('/api/push/unsubscribe', 'POST', { endpoint });
 }
 
+export function getDurationProfiles() {
+  return getJson<Pick<CoachContextData, 'heartRateDuration' | 'powerDuration'> & { criticalPowerWatts?: number }>('/api/duration-profiles');
+}
+
 export async function getCoachContext(opts: { weekStart?: string; asOf?: string; horizonWeeks?: number } = {}): Promise<CoachContextData> {
   const params = new URLSearchParams();
   if (opts.weekStart) params.set('weekStart', opts.weekStart);

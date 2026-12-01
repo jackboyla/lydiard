@@ -20,7 +20,6 @@ import {
   Clock,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
   Gauge,
   Link2,
   List,
@@ -35,7 +34,6 @@ import {
 } from 'lucide-react';
 import { analyzeWeeks, formatPace } from './analysis/fatigue';
 import type { PhysiologyEstimate } from './analysis/coachEngine';
-import { intensitySecondsFromLapProfile } from './data/activityLaps';
 import {
   buildTrainingLoadModel,
   weeklyIntensityMinutes,
@@ -44,13 +42,10 @@ import {
   type TrainingLoadModel,
   type WeekLoadSummary,
 } from './analysis/loadModel';
-import { CoachPanel, type PlanSection } from './components/CoachPanel';
-import { PLAN_TABS, PlanView } from './components/PlanView';
 import { PowerDurationChart } from './components/PowerDurationChart';
 import { HeartRateDurationChart } from './components/HeartRateDurationChart';
 import { BakkenZone, RecentBestEfforts } from './components/RecentBestEfforts';
-import type { ZonePeriod } from './components/ProgressZoneBreakdown';
-import { TrainingView, TrainingZoneSummary, type TrainingJumpApi } from './components/TrainingView';
+import { TrainingView, type TrainingJumpApi } from './components/TrainingView';
 import { WeeklyTotalsChart } from './components/WeeklyTotalsChart';
 import { RollingLoadChart } from './components/RollingLoadChart';
 import { PushReminderControl } from './components/PushReminderControl';
@@ -59,7 +54,7 @@ import {
   getActivities,
   getActivity,
   getBestEfforts,
-  getCoachContext,
+  getDurationProfiles,
   getDailyCheckins,
   getRecoveryNights,
   getGymSessions,
@@ -72,16 +67,6 @@ import {
   savePlanDay,
   saveActivityNote,
   setBestEffortRejection,
-  saveCoachPhase,
-  saveCoachGoal,
-  addCoachCriticalPower,
-  proposeCoachBlock,
-  acceptCoachBlock,
-  saveCoachFeedback,
-  evaluateCoachActivity,
-  applyCoachDecision,
-  rejectCoachDecision,
-  updateCoachSession,
   SiteUnauthorizedError,
   stravaLoginUrl,
   triggerSync,
@@ -104,10 +89,10 @@ import type {
   WeeklyAnalysis,
   WeeklyRunBlock,
 } from './types';
-import type { CoachContextData, CoachFeedbackDraft, CoachGoalDraft, CoachPhase, CriticalPowerDraft } from './data/coachTypes';
+import type { CoachContextData } from './data/coachTypes';
 
 type RangePreset = '4w' | '12w' | '6mo' | '1y' | 'all';
-type ViewMode = 'log' | 'progress' | 'plan';
+type ViewMode = 'log' | 'progress';
 type LogMode = 'list' | 'map';
 type BestEffortScope = 'all' | 'season';
 type ProgressResolution = '1m' | '3m' | '6m' | '12m';
@@ -122,7 +107,6 @@ const PROGRESS_TABS: ReadonlyArray<SectionTab<ProgressTab>> = [
 ];
 
 interface ProgressViewState {
-  zonePeriod: ZonePeriod;
   loadMetric: 'time' | 'distance';
   activeWeekId: string | null;
   armedWeekId: string | null;
@@ -161,7 +145,6 @@ const COLOR_OPTIONS: Array<{ key: ColorBy; label: string }> = [
 
 const LazyMapView = lazy(() => import('./components/MapView').then((module) => ({ default: module.MapView })));
 const WeeklyIntensityChart = lazy(() => import('./components/WeeklyIntensityChart'));
-const ProgressZoneBreakdown = lazy(() => import('./components/ProgressZoneBreakdown'));
 const LazyAdvancedAnalysis = lazy(() => import('./components/AdvancedAnalysis'));
 
 const WEEK_PER_ROW_KEY = 'lydiard.log.weekPerRow';
@@ -177,12 +160,9 @@ export default function App() {
   const [dailyCheckins, setDailyCheckins] = useState<DailyCheckin[]>([]);
   const [recoveryNights, setRecoveryNights] = useState<RecoveryNight[]>([]);
   const [planDays, setPlanDays] = useState<TrainingPlanDay[]>([]);
-  const [planLoading, setPlanLoading] = useState(true);
-  const [planLoadError, setPlanLoadError] = useState('');
-  const [planHasUnsavedChanges, setPlanHasUnsavedChanges] = useState(false);
-  const [coachContext, setCoachContext] = useState<CoachContextData | null>(null);
-  const [coachLoading, setCoachLoading] = useState(true);
-  const [coachError, setCoachError] = useState('');
+  const [durationProfiles, setDurationProfiles] = useState<Awaited<ReturnType<typeof getDurationProfiles>> | null>(null);
+  const [profilesLoading, setProfilesLoading] = useState(true);
+  const [profilesError, setProfilesError] = useState('');
   const [selectedActivityId, setSelectedActivityId] = useState<string | null>(null);
   const [activityDetail, setActivityDetail] = useState<ActivityDetail | null>(null);
   const [activityFocus, setActivityFocus] = useState<{ id: string; request: number } | null>(() => {
@@ -197,7 +177,7 @@ export default function App() {
   const weekFocusRequest = useRef(weekFocus ? 1 : 0);
   const coreLoadRequest = useRef(0);
   const planLoadRequest = useRef(0);
-  const coachLoadRequest = useRef(0);
+  const profileRequest = useRef(0);
   const [bestEffortGroups, setBestEffortGroups] = useState<BestEffortDistance[]>([]);
   const [bestEffortsLoading, setBestEffortsLoading] = useState(false);
   const [bestEffortsError, setBestEffortsError] = useState('');
@@ -232,7 +212,6 @@ export default function App() {
   const [bestEffortScope, setBestEffortScope] = useState<BestEffortScope>('all');
   const [trainingJump, setTrainingJump] = useState<TrainingJumpApi | null>(null);
   const [progressViewState, setProgressViewState] = useState<ProgressViewState>({
-    zonePeriod: '30 days',
     loadMetric: 'time',
     activeWeekId: null,
     armedWeekId: null,
@@ -241,29 +220,12 @@ export default function App() {
   });
   const progressScrollTop = useRef(0);
   const [progressTab, setProgressTab] = useState<ProgressTab>(() => tabFromLocation(PROGRESS_TABS, 'load'));
-  const [planTab, setPlanTab] = useState<PlanSection>(() => tabFromLocation(PLAN_TABS, 'week'));
-  const confirmPlanNavigation = useCallback(
-    (next: ViewMode): boolean => {
-      if (next === view || view !== 'plan' || !planHasUnsavedChanges) {
-        return true;
-      }
-      const discard = window.confirm('Discard unsaved Plan changes?');
-      if (discard) {
-        setPlanHasUnsavedChanges(false);
-      }
-      return discard;
-    },
-    [planHasUnsavedChanges, view],
-  );
   const selectView = useCallback((next: ViewMode) => {
-    if (!confirmPlanNavigation(next)) {
-      return;
-    }
     setView(next);
     setMenuOpen(false);
-    const tab = next === 'progress' ? progressTab : next === 'plan' ? planTab : undefined;
+    const tab = next === 'progress' ? progressTab : undefined;
     window.history.pushState(null, '', appUrl(next, tab ? { tab } : {}));
-  }, [confirmPlanNavigation, planTab, progressTab]);
+  }, [progressTab]);
   const [range, setRange] = useState<RangePreset>('12w');
   const [colorBy, setColorBy] = useState<ColorBy>('severity');
   const [metric, setMetric] = useState<TrendMetricKey>('stride');
@@ -273,10 +235,7 @@ export default function App() {
   const weeks = localWeeks ?? apiWeeks;
   const usingSample = false;
   const analyses = useMemo(() => analyzeWeeks(weeks), [weeks]);
-  // Log and Progress intentionally share one visible load model. The deeper
-  // coach engine remains available in Plan without changing historical charts.
   const loadModel = useMemo(() => buildTrainingLoadModel(activities), [activities]);
-  const currentRead = readForWeek(lastItem(loadModel.weeks));
   const dataKey = `${localWeeks ? 'local' : 'api'}:${weeks.length}`;
 
   const severityByWeek = useMemo(() => {
@@ -317,9 +276,6 @@ export default function App() {
   }, [allActivitiesLoaded]);
 
   const openActivityInLog = useCallback((activityId: string) => {
-    if (!confirmPlanNavigation('log')) {
-      return;
-    }
     void (async () => {
       if (!activities.some((activity) => activity.id === activityId)) {
         await loadAllActivities();
@@ -332,12 +288,9 @@ export default function App() {
       setMenuOpen(false);
       window.history.pushState(null, '', appUrl('log', { activity: activityId }));
     })();
-  }, [activities, confirmPlanNavigation, loadAllActivities]);
+  }, [activities, loadAllActivities]);
 
   const openWeekInLog = useCallback((weekId: string) => {
-    if (!confirmPlanNavigation('log')) {
-      return;
-    }
     void (async () => {
       await loadAllActivities();
       weekFocusRequest.current += 1;
@@ -348,15 +301,14 @@ export default function App() {
       setMenuOpen(false);
       window.history.pushState(null, '', appUrl('log', { week: weekId }));
     })();
-  }, [confirmPlanNavigation, loadAllActivities]);
+  }, [loadAllActivities]);
 
   const openRouteExplorer = useCallback(() => {
-    if (!confirmPlanNavigation('log')) return;
     setView('log');
     setLogMode('map');
     setMenuOpen(false);
     window.history.pushState(null, '', appUrl('log', { mode: 'map' }));
-  }, [confirmPlanNavigation]);
+  }, []);
 
   const rejectBestEffort = useCallback(async (distanceLabel: string, effort: BestEffortEntry, reason: string) => {
     await setBestEffortRejection({
@@ -431,8 +383,6 @@ export default function App() {
 
   const loadPlanData = useCallback(async () => {
     const request = ++planLoadRequest.current;
-    setPlanLoading(true);
-    setPlanLoadError('');
     try {
       const nextPlanDays = await getPlanDays();
       if (request !== planLoadRequest.current) {
@@ -447,38 +397,34 @@ export default function App() {
         setNeedsPassword(true);
         setPasswordError(getSiteKey() ? 'That password was not accepted. Try again.' : '');
       } else {
-        setPlanLoadError(error instanceof Error ? error.message : 'Could not load the training plan.');
-      }
-    } finally {
-      if (request === planLoadRequest.current) {
-        setPlanLoading(false);
+        setLoadError(error instanceof Error ? error.message : 'Could not load day notes.');
       }
     }
   }, []);
 
-  const loadCoachData = useCallback(async (weekStart?: string) => {
-    const request = ++coachLoadRequest.current;
-    setCoachLoading(true);
-    setCoachError('');
+  const loadDurationProfiles = useCallback(async () => {
+    const request = ++profileRequest.current;
+    setProfilesLoading(true);
+    setProfilesError('');
     try {
-      const nextContext = await getCoachContext({ weekStart, horizonWeeks: 12 });
-      if (request !== coachLoadRequest.current) {
+      const nextContext = await getDurationProfiles();
+      if (request !== profileRequest.current) {
         return;
       }
-      setCoachContext(nextContext);
+      setDurationProfiles(nextContext);
     } catch (error) {
-      if (request !== coachLoadRequest.current) {
+      if (request !== profileRequest.current) {
         return;
       }
       if (error instanceof SiteUnauthorizedError) {
         setNeedsPassword(true);
         setPasswordError(getSiteKey() ? 'That password was not accepted. Try again.' : '');
       } else {
-        setCoachError(error instanceof Error ? error.message : 'Could not load the coaching context.');
+        setProfilesError(error instanceof Error ? error.message : 'Could not load the heart rate and power charts.');
       }
     } finally {
-      if (request === coachLoadRequest.current) {
-        setCoachLoading(false);
+      if (request === profileRequest.current) {
+        setProfilesLoading(false);
       }
     }
   }, []);
@@ -512,99 +458,33 @@ export default function App() {
     [handleSavePlanDay],
   );
 
-  const handleReloadPlanDay = useCallback(async (date: string) => {
-    const [fresh] = await getPlanDays({ from: date, to: date });
-    setPlanDays((current) => {
-      const withoutDate = current.filter((day) => day.date !== date);
-      return fresh ? [...withoutDate, fresh].sort((a, b) => a.date.localeCompare(b.date)) : withoutDate;
-    });
-    return fresh;
-  }, []);
-
-  const handleCoachPhase = useCallback(async (phase: CoachPhase, expectedVersion: number) => {
-    await saveCoachPhase(phase, expectedVersion);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachGoal = useCallback(async (
-    goal: CoachGoalDraft,
-    constraints: Record<string, unknown>,
-    expectedVersion: number,
-  ) => {
-    await saveCoachGoal(goal, constraints, expectedVersion);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachCriticalPower = useCallback(async (input: CriticalPowerDraft) => {
-    await addCoachCriticalPower(input);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachBlockProposal = useCallback(async (startWeek: string, weekCount: 1 | 2 | 3) => {
-    await proposeCoachBlock(startWeek, weekCount);
-    await loadCoachData(startWeek);
-  }, [loadCoachData]);
-
-  const handleCoachBlockAcceptance = useCallback(async (decisionId: string, expectedVersion: number) => {
-    await acceptCoachBlock(decisionId, expectedVersion);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachSessionUpdate = useCallback(async (
-    id: string,
-    patch: { plannedDate?: string; title?: string; plannedDurationMin?: number; purpose?: string },
-    expectedRevision: number,
-  ) => {
-    await updateCoachSession(id, patch, expectedRevision);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachFeedback = useCallback(async (activityId: string, draft: CoachFeedbackDraft) => {
-    await saveCoachFeedback(activityId, draft);
-    await evaluateCoachActivity(activityId, draft.plannedSessionId);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachDecisionApplication = useCallback(async (decisionId: string, expectedVersion: number) => {
-    await applyCoachDecision(decisionId, expectedVersion);
-    await loadCoachData();
-  }, [loadCoachData]);
-
-  const handleCoachDecisionRejection = useCallback(async (decisionId: string) => {
-    await rejectCoachDecision(decisionId);
-    await loadCoachData();
-  }, [loadCoachData]);
-
   const submitPassword = useCallback(
     async (value: string) => {
       setSiteKey(value.trim());
       setNeedsPassword(false);
       await loadData();
-      if (view === 'plan') await Promise.all([loadPlanData(), loadCoachData()]);
-      if (view === 'progress') await loadCoachData();
+      if (view === 'log') await loadPlanData();
+      if (view === 'progress' && progressTab === 'fitness') await loadDurationProfiles();
     },
-    [loadCoachData, loadData, loadPlanData, view],
+    [loadDurationProfiles, loadData, loadPlanData, view, progressTab],
   );
 
   useEffect(() => {
     void loadData();
-    if (!new URLSearchParams(window.location.search).has('view')) {
-      window.history.replaceState(null, '', appUrl('log'));
+    const requestedView = new URLSearchParams(window.location.search).get('view');
+    if (!requestedView || requestedView === 'plan') {
+      window.history.replaceState(null, '', appUrl(viewFromLocation()));
     }
   }, [loadData]);
 
   useEffect(() => {
-    if (view === 'plan') {
-      void loadPlanData();
-      void loadCoachData();
-    } else if (view === 'progress') {
-      void loadCoachData();
+    if (view === 'progress' && progressTab === 'fitness') {
+      void loadDurationProfiles();
     } else if (view === 'log') {
-      // Day notes belong to the diary as well as the Plan editor. Loading them
-      // here also supplies the optimistic-concurrency token for rest-day edits.
+      // Day notes carry the version used when saving rest-day edits.
       void loadPlanData();
     }
-  }, [view, loadCoachData, loadPlanData]);
+  }, [view, progressTab, loadDurationProfiles, loadPlanData]);
 
   useEffect(() => {
     if (view === 'progress' && activities.length > 0 && !allActivitiesLoaded) {
@@ -621,14 +501,9 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       const next = viewFromLocation();
-      if (!confirmPlanNavigation(next)) {
-        window.history.pushState(null, '', appUrl(view));
-        return;
-      }
       setView(next);
       setLogMode(logModeFromLocation());
       if (next === 'progress') setProgressTab((current) => tabFromLocation(PROGRESS_TABS, current));
-      if (next === 'plan') setPlanTab((current) => tabFromLocation(PLAN_TABS, current));
       const activityId = new URLSearchParams(window.location.search).get('activity');
       const weekId = new URLSearchParams(window.location.search).get('week');
       if (activityId) {
@@ -647,7 +522,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [confirmPlanNavigation, view]);
+  }, []);
 
   useEffect(() => {
     if (view !== 'progress' || !status) {
@@ -784,9 +659,6 @@ export default function App() {
     if (!file) {
       return;
     }
-    if (!confirmPlanNavigation('progress')) {
-      return;
-    }
     try {
       const csvText = await file.text();
       const imported = parseActivityCsv(csvText, file.name);
@@ -819,7 +691,6 @@ export default function App() {
         <div className="view-toggle product-view-toggle desktop-primary-nav" role="tablist" aria-label="Primary">
           <button role="tab" aria-selected={view === 'log'} className={view === 'log' ? 'active' : ''} type="button" onClick={() => { setActivityFocus(null); setLogMode('list'); selectView('log'); }}><CalendarDays size={16} aria-hidden="true" /> Log</button>
           <button role="tab" aria-selected={view === 'progress'} className={view === 'progress' ? 'active' : ''} type="button" onClick={() => selectView('progress')}><TrendingUp size={16} aria-hidden="true" /> Progress</button>
-          <button role="tab" aria-selected={view === 'plan'} className={view === 'plan' ? 'active' : ''} type="button" onClick={() => selectView('plan')}><ClipboardList size={16} aria-hidden="true" /> Plan</button>
         </div>
 
         <button
@@ -985,51 +856,11 @@ export default function App() {
         </div>
       )}
 
-      {view === 'plan' ? (
-        <PlanView
-          section={planTab}
-          onSectionChange={(next) => {
-            setPlanTab(next);
-            replaceTabInLocation(next);
-          }}
-          coachPanel={(
-            <CoachPanel
-              section={planTab}
-              context={coachContext}
-              loading={coachLoading}
-              error={coachError}
-              onReload={loadCoachData}
-              onUpdatePhase={handleCoachPhase}
-              onUpdateGoal={handleCoachGoal}
-              onAddCriticalPower={handleCoachCriticalPower}
-              onProposeBlock={handleCoachBlockProposal}
-              onAcceptBlock={handleCoachBlockAcceptance}
-              onSubmitFeedback={handleCoachFeedback}
-              onApplyDecision={handleCoachDecisionApplication}
-              onRejectDecision={handleCoachDecisionRejection}
-              onOpenActivity={openActivityInLog}
-              currentRead={currentRead}
-              onUpdateSession={handleCoachSessionUpdate}
-              gymSessions={gymSessions}
-            />
-          )}
-          planDays={planDays}
-          activities={activities}
-          gymSessions={gymSessions}
-          loading={planLoading}
-          loadError={planLoadError}
-          onRetry={loadPlanData}
-          onSave={handleSavePlanDay}
-          onReloadDay={handleReloadPlanDay}
-          onOpenActivity={openActivityInLog}
-          onDirtyStateChange={setPlanHasUnsavedChanges}
-        />
-      ) : view === 'progress' ? (
+      {view === 'progress' ? (
         <ProgressView
           loadModel={loadModel}
           gymSessions={gymSessions}
           analyses={usingSample ? [] : analyses}
-          currentRead={currentRead}
           bestEffortGroups={bestEffortGroups}
           bestEffortsLoading={bestEffortsLoading}
           bestEffortsError={bestEffortsError}
@@ -1051,14 +882,13 @@ export default function App() {
             replaceTabInLocation(next);
           }}
           scrollTopRef={progressScrollTop}
-          physiology={coachContext?.physiology}
-          zoneReviewHistory={coachContext?.zoneReviewHistory}
+          criticalPowerWatts={durationProfiles?.criticalPowerWatts}
           recentEffortsRefreshKey={status ? `${status.lastSyncAt}:${status.activityCount}:${bestEffortsRefresh}` : undefined}
-          heartRateDuration={coachContext?.heartRateDuration}
-          powerDuration={coachContext?.powerDuration}
-          powerDurationLoading={coachLoading}
-          powerDurationError={coachError}
-          onReloadPowerDuration={loadCoachData}
+          heartRateDuration={durationProfiles?.heartRateDuration}
+          powerDuration={durationProfiles?.powerDuration}
+          powerDurationLoading={profilesLoading}
+          powerDurationError={profilesError}
+          onReloadPowerDuration={loadDurationProfiles}
         />
       ) : logMode === 'map' ? (
         <main className="map-stage">
@@ -1145,17 +975,11 @@ export default function App() {
   );
 }
 
-interface CurrentTrainingRead {
-  status: string;
-  tone: 'easy' | 'moderate' | 'hard' | 'danger' | 'muted';
-  summary: string;
-}
-
 function viewFromLocation(): ViewMode {
   const queryView = new URLSearchParams(window.location.search).get('view');
-  if (queryView === 'progress' || queryView === 'plan' || queryView === 'log') return queryView;
+  if (queryView === 'progress' || queryView === 'log') return queryView;
   const segment = window.location.pathname.split('/').filter(Boolean)[0];
-  return segment === 'progress' || segment === 'plan' ? segment : 'log';
+  return segment === 'progress' ? 'progress' : 'log';
 }
 
 function appUrl(view: ViewMode, extras: Record<string, string> = {}): string {
@@ -1171,30 +995,10 @@ function recentHistoryFrom(): string {
   return new Date(Date.now() - 400 * 86_400_000).toISOString();
 }
 
-function readForWeek(week?: WeekLoadSummary): CurrentTrainingRead {
-  if (!week) {
-    return { status: 'Building history', tone: 'muted', summary: 'Sync a few runs to establish your current training pattern.' };
-  }
-  if (week.status === 'Back off') {
-    return { status: 'Back off', tone: 'danger', summary: 'Recent load rose sharply. Keep the next work easy and reassess after recovery.' };
-  }
-  if (week.status === 'Caution') {
-    return { status: 'Caution', tone: 'hard', summary: 'Recent load is elevated against your training background. Hold intensity steady.' };
-  }
-  if (week.status === 'Fresh') {
-    return { status: 'Fresh', tone: 'easy', summary: 'Recent load has eased below your longer-term background. Readiness still depends on how you feel.' };
-  }
-  if (week.status === 'Productive overload') {
-    return { status: 'Productive overload', tone: 'moderate', summary: 'You are carrying a deliberate training load. Protect recovery before adding another step.' };
-  }
-  return { status: 'Steady', tone: 'easy', summary: 'Training load is broadly matched to your recent background.' };
-}
-
 function ProgressView({
   loadModel,
   gymSessions,
   analyses,
-  currentRead,
   bestEffortGroups,
   bestEffortsLoading,
   bestEffortsError,
@@ -1213,8 +1017,7 @@ function ProgressView({
   tab,
   onTabChange,
   scrollTopRef,
-  physiology,
-  zoneReviewHistory,
+  criticalPowerWatts,
   recentEffortsRefreshKey,
   heartRateDuration,
   powerDuration,
@@ -1225,7 +1028,6 @@ function ProgressView({
   loadModel: TrainingLoadModel;
   gymSessions: GymSession[];
   analyses: WeeklyAnalysis[];
-  currentRead: CurrentTrainingRead;
   bestEffortGroups: BestEffortDistance[];
   bestEffortsLoading: boolean;
   bestEffortsError: string;
@@ -1244,8 +1046,7 @@ function ProgressView({
   tab: ProgressTab;
   onTabChange: (next: ProgressTab) => void;
   scrollTopRef: MutableRefObject<number>;
-  physiology?: PhysiologyEstimate;
-  zoneReviewHistory: CoachContextData['zoneReviewHistory'] | undefined;
+  criticalPowerWatts?: number;
   recentEffortsRefreshKey: string | undefined;
   heartRateDuration: CoachContextData['heartRateDuration'] | undefined;
   powerDuration: CoachContextData['powerDuration'] | undefined;
@@ -1261,24 +1062,25 @@ function ProgressView({
     resolution: progressResolution,
     blockOffset: progressBlockOffset,
   } = viewState;
-  const latestWeek = lastItem(loadModel.weeks);
+  const progressNow = new Date();
+  const daysThisWeek = (progressNow.getDay() + 6) % 7 + 1;
+  const currentWeek = summarizeRollingSessions(
+    loadModel.sessions, daysThisWeek, loadModel.thresholds.thresholdPaceSecPerKm, progressNow,
+  );
   const resolution = PROGRESS_RESOLUTIONS.find((option) => option.key === progressResolution) ?? PROGRESS_RESOLUTIONS[1];
   const blockEnd = Math.max(0, loadModel.weeks.length - progressBlockOffset * resolution.weeks);
   const blockStart = Math.max(0, blockEnd - resolution.weeks);
   const blockWeeks = loadModel.weeks.slice(blockStart, blockEnd);
   const canGoOlder = blockStart > 0;
   const canGoNewer = progressBlockOffset > 0;
-  const activeWeek = blockWeeks.find((week) => week.weekId === activeWeekId) ?? lastItem(blockWeeks) ?? latestWeek;
-  const progressNow = new Date();
+  const activeWeek = blockWeeks.find((week) => week.weekId === activeWeekId) ?? lastItem(blockWeeks) ?? lastItem(loadModel.weeks);
   const lastSevenDays = summarizeRollingSessions(
     loadModel.sessions,
     7,
     loadModel.thresholds.thresholdPaceSecPerKm,
     progressNow,
   );
-  const latestWeekGymCount = latestWeek
-    ? gymSessions.filter((session) => toWeekIdUtc(session.startDate) === latestWeek.weekId).length
-    : 0;
+  const weekGymCount = countRollingGymSessions(gymSessions, daysThisWeek, progressNow);
   const lastSevenDaysGymCount = countRollingGymSessions(gymSessions, 7, progressNow);
   const lastSevenDaysRange = formatRollingDateRange(7, progressNow);
   const scopedProgress = useMemo(
@@ -1331,9 +1133,9 @@ function ProgressView({
       {tab === 'load' && (
         <>
           <section className="product-card progress-snapshot" aria-label="Current training snapshot">
-            <header className={`progress-snapshot-read tone-${currentRead.tone}`}>
-              <strong>{currentRead.status}</strong>
-              <p>{currentRead.summary}</p>
+            <header className="progress-snapshot-read tone-muted">
+              <strong>Week to date</strong>
+              <p>Calendar totals include the runs logged so far this week.</p>
             </header>
             <table className="progress-snapshot-table">
               <thead>
@@ -1344,12 +1146,12 @@ function ProgressView({
                 </tr>
               </thead>
               <tbody>
-                <tr><th scope="row">Distance</th><td>{latestWeek ? `${latestWeek.distanceKm.toFixed(1)} km` : '-'}</td><td>{`${lastSevenDays.distanceKm.toFixed(1)} km`}</td></tr>
-                <tr><th scope="row">Runs</th><td>{latestWeek ? latestWeek.activityCount : '-'}</td><td>{lastSevenDays.activityCount}</td></tr>
-                <tr><th scope="row">Time</th><td>{latestWeek ? formatHours(latestWeek.durationHours) : '-'}</td><td>{formatHours(lastSevenDays.durationHours)}</td></tr>
-                <tr><th scope="row">Load</th><td>{latestWeek ? latestWeek.load.toFixed(0) : '-'}</td><td>{lastSevenDays.load.toFixed(0)}</td></tr>
-                <tr><th scope="row">Intensity</th><td>{latestWeek ? `${weeklyIntensityMinutes(latestWeek.sessions, loadModel.thresholds.thresholdPaceSecPerKm)} min` : '-'}</td><td>{`${Math.round(lastSevenDays.intensityMinutes)} min`}</td></tr>
-                <tr><th scope="row">Gym</th><td>{latestWeekGymCount}</td><td>{lastSevenDaysGymCount}</td></tr>
+                <tr><th scope="row">Distance</th><td>{`${currentWeek.distanceKm.toFixed(1)} km`}</td><td>{`${lastSevenDays.distanceKm.toFixed(1)} km`}</td></tr>
+                <tr><th scope="row">Runs</th><td>{currentWeek.activityCount}</td><td>{lastSevenDays.activityCount}</td></tr>
+                <tr><th scope="row">Time</th><td>{formatHours(currentWeek.durationHours)}</td><td>{formatHours(lastSevenDays.durationHours)}</td></tr>
+                <tr><th scope="row">Load</th><td>{currentWeek.load.toFixed(0)}</td><td>{lastSevenDays.load.toFixed(0)}</td></tr>
+                <tr><th scope="row">Intensity</th><td>{currentWeek.intensityMinutes == null ? '—' : `${currentWeek.intensityMinutes} min`}</td><td>{lastSevenDays.intensityMinutes == null ? '—' : `${lastSevenDays.intensityMinutes} min`}</td></tr>
+                <tr><th scope="row">Gym</th><td>{weekGymCount}</td><td>{lastSevenDaysGymCount}</td></tr>
               </tbody>
             </table>
             <p className="progress-snapshot-note">Last 7 days: <span className="progress-date-range">{lastSevenDaysRange}, inclusive</span></p>
@@ -1454,12 +1256,6 @@ function ProgressView({
 
           <Suspense fallback={<div className="surface-loading">Loading weekly charts…</div>}>
             <WeeklyIntensityChart loadModel={loadModel} today={progressNow.toISOString().slice(0, 10)} />
-            <ProgressZoneBreakdown
-              sessions={loadModel.sessions}
-              today={localDateId(progressNow)}
-              period={viewState.zonePeriod}
-              onPeriodChange={(zonePeriod) => onViewStateChange((current) => ({ ...current, zonePeriod }))}
-            />
           </Suspense>
         </>
       )}
@@ -1468,7 +1264,7 @@ function ProgressView({
         <>
           <PowerDurationChart
             points={powerDuration}
-            criticalPowerWatts={physiology?.canonicalCriticalPower?.watts}
+            criticalPowerWatts={criticalPowerWatts}
             loading={powerDurationLoading}
             error={powerDurationError}
             onRetry={onReloadPowerDuration}
@@ -1477,7 +1273,6 @@ function ProgressView({
 
           <HeartRateDurationChart
             profile={heartRateDuration}
-            zoneReferenceBpm={physiology?.maxObservedHeartRate}
             loading={powerDurationLoading}
             error={powerDurationError}
             onRetry={onReloadPowerDuration}
@@ -1528,12 +1323,6 @@ function ProgressView({
 
       {tab === 'zones' && (
         <section className="progress-zones-section" aria-label="Training zones">
-          <TrainingZoneSummary
-            loadModel={loadModel}
-            physiology={physiology}
-            reviewHistory={zoneReviewHistory}
-            onOpenActivity={onOpenActivity}
-          />
           {recentEffortsRefreshKey !== undefined && <BakkenZone refreshKey={recentEffortsRefreshKey} onOpenActivity={onOpenActivity} />}
         </section>
       )}
@@ -1679,7 +1468,6 @@ function MobileBottomNav({ active, onSelect }: { active: ViewMode; onSelect: (ne
   const items: Array<{ key: ViewMode; label: string; icon: ReactNode }> = [
     { key: 'log', label: 'Log', icon: <CalendarDays size={24} aria-hidden="true" /> },
     { key: 'progress', label: 'Progress', icon: <TrendingUp size={24} aria-hidden="true" /> },
-    { key: 'plan', label: 'Plan', icon: <ClipboardList size={24} aria-hidden="true" /> },
   ];
 
   return (
@@ -2168,25 +1956,20 @@ function summarizeRollingSessions(
   distanceKm: number;
   durationHours: number;
   load: number;
-  intensityMinutes: number;
+  intensityMinutes: number | null;
 } {
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - Math.max(0, days - 1));
   const startId = localDateId(start);
   const endId = localDateId(end);
-  return sessions.reduce((total, session) => {
-    if (session.day < startId || session.day > endId) return total;
-    total.activityCount += 1;
-    total.distanceKm += session.activity.distanceKm;
-    total.durationHours += session.activity.movingTimeSec / 3600;
-    total.load += session.load;
-    total.intensityMinutes += intensitySecondsFromLapProfile(
-      session.activity.lapProfile,
-      thresholdPaceSecPerKm,
-      session.paceSecPerKm,
-    ) / 60;
-    return total;
-  }, { activityCount: 0, distanceKm: 0, durationHours: 0, load: 0, intensityMinutes: 0 });
+  const inRange = sessions.filter(session => session.day >= startId && session.day <= endId);
+  return {
+    activityCount: inRange.length,
+    distanceKm: inRange.reduce((sum, session) => sum + session.activity.distanceKm, 0),
+    durationHours: inRange.reduce((sum, session) => sum + session.activity.movingTimeSec / 3600, 0),
+    load: inRange.reduce((sum, session) => sum + session.load, 0),
+    intensityMinutes: weeklyIntensityMinutes(inRange, thresholdPaceSecPerKm),
+  };
 }
 
 function countRollingGymSessions(gymSessions: GymSession[], days: number, now = new Date()): number {

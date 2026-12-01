@@ -1,3 +1,4 @@
+import { getDurationProfiles } from '../coachContext';
 import { recoveryReadCtes } from '../recoveryQuery';
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
@@ -203,6 +204,8 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     });
     return c.json({ activities });
   });
+
+  app.get('/duration-profiles', async (c) => c.json(await getDurationProfiles(c.env.lydiard)));
 
   app.get('/best-efforts', async (c) => {
     const distances = await computeBestEfforts(c.env.lydiard, {

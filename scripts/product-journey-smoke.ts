@@ -27,6 +27,10 @@ const siteKey = readSiteKey();
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
 const pageErrors: string[] = [];
+const coachRequests: string[] = [];
+page.on('request', request => {
+  if (new URL(request.url()).pathname.startsWith('/api/coach/')) coachRequests.push(request.url());
+});
 page.on('pageerror', (error) => pageErrors.push(String(error)));
 await page.addInitScript((value) => {
   localStorage.setItem('lydiard.siteKey', value);
@@ -62,7 +66,7 @@ try {
     'Log does not begin with the current local calendar week.',
   );
   const navLabels = (await page.locator('.mobile-bottom-nav button').allTextContents()).map((label) => label.trim());
-  assert(JSON.stringify(navLabels) === JSON.stringify(['Log', 'Progress', 'Plan']), `Unexpected navigation: ${navLabels.join(', ')}`);
+  assert(JSON.stringify(navLabels) === JSON.stringify(['Log', 'Progress']), `Unexpected navigation: ${navLabels.join(', ')}`);
   assert(await page.locator('.log-history-hero').count() === 0, 'Log still renders the removed almanac card.');
   assert(await page.getByRole('group', { name: 'Training range' }).count() === 0, 'Log still exposes time-period filters.');
   assert(await page.locator('.training-inline-jump').count() === 0, 'Log still renders an inline month jump above the calendar.');
@@ -262,7 +266,7 @@ try {
   assert(mobileOverviewGeometry.metrics === 6, `Expected six mobile general metrics, found ${mobileOverviewGeometry.metrics}.`);
   assert(await page.locator('.splits-preview').count() === 0, 'The redundant Pace over time chart is still rendered.');
   assert(await page.locator('.lap-split-table th', { hasText: 'HR avg' }).first().isVisible(), 'Average HR split column is missing.');
-  assert(await page.locator('.lap-split-table th', { hasText: 'Zone' }).first().isVisible(), 'Split zone column is missing.');
+  assert(await page.locator('.lap-split-table th', { hasText: 'Zone' }).count() === 0, 'An inferred split zone is still visible.');
   for (const label of ['HR max', 'Elev Δ', 'W']) {
     const column = page.locator('.lap-split-table th').filter({ hasText: new RegExp(`^${label}$`) }).first();
     assert(await column.count() === 1, `${label} split column is missing.`);
@@ -332,6 +336,7 @@ try {
   await page.waitForSelector('.progress-view');
   assert(new URL(page.url()).searchParams.get('view') === 'progress', 'Progress URL state was not updated.');
   const progressRead = (await page.locator('.progress-snapshot-read strong').textContent())?.trim();
+  assert(progressRead === 'Week to date', 'The current week still shows a full-week verdict.');
   const progressTab = (name: string) => page.getByRole('tablist', { name: 'Progress sections' }).getByRole('tab', { name });
   await progressTab('Gym').click();
   await page.getByRole('button', { name: new RegExp(gymExercise) }).click();
@@ -368,32 +373,21 @@ try {
   const restoredRefresh = page.waitForResponse((response) => response.url().includes('/api/best-efforts') && response.status() === 200);
   await page.getByRole('button', { name: 'All time' }).click();
   await restoredRefresh;
+  const profilesLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/duration-profiles' && response.ok());
   await progressTab('Fitness').click();
+  await profilesLoaded;
   await page.waitForSelector('.aerobic-efficiency-card');
   await page.waitForSelector('.heart-rate-pace-card');
   assert(await page.locator('.analysis-chart-stack').isVisible(), 'Fitness charts are missing from Progress.');
   assert(await page.locator('.heart-rate-pace-card .recharts-area-area').count() >= 2, 'Continuous heart-rate range bands are missing.');
   assert(await page.locator('.heart-rate-pace-card .heart-rate-pace-points.recharts-symbols').count() > 0, 'Exact-pace run observations are missing.');
   await progressTab('Zones').click();
-  assert(await page.locator('.training-zone-panel').isVisible(), 'Training zones are missing from Progress.');
-  assert(await page.locator('.zone-calibration-status').isVisible(), 'Adaptive-zone review status is missing from Progress.');
-  assert((await page.locator('.zone-calibration-status').innerText()).includes('next routine review'), 'Adaptive-zone status does not explain the review cadence.');
-  assert(await page.locator('.progress-zone-ledger').count() === 0, 'Zone ledger still appears in Zones.');
+  assert(await page.locator('.training-zone-panel, .zone-calibration-status').count() === 0, 'Adaptive zones are still visible.');
   await page.getByRole('heading', { name: 'Bakken Golden Zone', exact: true }).waitFor();
+  await page.locator('.bakken-intervals article').first().waitFor();
+  assert(await page.locator('.bakken-intervals article').count() === 4, 'Golden Zone interval paces are incomplete.');
   await progressTab('Load').click();
-  const ledger = page.locator('.progress-zone-ledger');
-  await ledger.waitFor();
-  const zoneRange = ledger.getByRole('group', { name: 'Zone ledger range' });
-  assert(await zoneRange.getByRole('button').count() === 4, 'Zone ledger ranges are incomplete.');
-  await zoneRange.getByRole('button', { name: '6 months' }).click();
-  if (await ledger.locator('.progress-zone-empty').count() === 0) {
-    assert(await ledger.evaluate((card) => card.clientHeight >= card.scrollHeight - 1), 'Load clips the zone ledger vertically.');
-    assert(await ledger.locator('.progress-zone-row').count() === 5, 'Zone ledger does not expose all five zones.');
-    await ledger.getByLabel('Weekly trend zone').selectOption('threshold');
-    await page.waitForFunction(() =>
-      document.querySelectorAll('.zone-trend-chart .recharts-bar').length === 1 ||
-      document.querySelector('.progress-zone-method')?.textContent?.includes('No running time in Threshold'));
-  }
+  assert(await page.locator('.progress-zone-ledger').count() === 0, 'Inferred zone time is still visible.');
   const progressResolution = page.getByRole('group', { name: 'Progress block size' });
   assert(await progressResolution.getByRole('button').count() === 4, 'Progress block resolutions are incomplete.');
   assert(await progressResolution.getByRole('button', { name: '3m' }).getAttribute('class') === 'active', 'The default Progress block is not 3 months / 12 weeks.');
@@ -450,22 +444,10 @@ try {
   await page.locator('.mobile-bottom-nav button').filter({ hasText: 'Progress' }).click();
   await page.waitForSelector('.progress-view');
 
-  await page.locator('.mobile-bottom-nav button').filter({ hasText: 'Plan' }).click();
-  await page.waitForSelector('.coach-mission-card', { timeout: 10_000 });
-  assert(new URL(page.url()).searchParams.get('view') === 'plan', 'Plan URL state was not updated.');
-  const planRead = (await page.locator('.coach-mission-card').textContent())?.trim() ?? '';
-  assert(planRead.includes(progressRead ?? ''), `Progress status is missing from the Plan mission: ${progressRead} vs ${planRead}`);
-  assert(await page.locator('.coach-bucket').count() === 8, 'The Scullion systems read does not expose all eight training buckets.');
-  const planTab = (name: string) => page.getByRole('tablist', { name: 'Plan sections' }).getByRole('tab', { name });
-  await planTab('Goal & block').click();
-  assert(!(await page.locator('.coach-goal-form').isVisible()), 'Goal controls should stay folded until asked for.');
-  await page.getByText('Change goal').click();
-  assert(await page.locator('.coach-goal-form').isVisible(), 'Goal distance/time controls are missing from Plan.');
-  assert(await page.locator('.coach-block-planner').isVisible(), 'Future-plan action is missing.');
-  await planTab('More').click();
-  assert(await page.locator('.coach-responses').isVisible(), 'Post-run feedback is missing from Plan.');
-  assert(!(await page.locator('.coach-advanced-settings').evaluate((node) => (node as HTMLDetailsElement).open)), 'Advanced coach settings should start closed.');
-  assert(!(await page.locator('.plan-legacy-editor').evaluate((node) => (node as HTMLDetailsElement).open)), 'Legacy plan editor should start closed.');
+  await page.goto(BASE_URL + '/?view=plan');
+  await page.locator('.calendar-run-card').first().waitFor();
+  assert(new URL(page.url()).searchParams.get('view') === 'log', 'Old Plan link did not open the Log.');
+  assert(await page.locator('.coach-mission-card, .plan-view').count() === 0, 'The retired Plan is still visible.');
 
   await page.goBack();
   await page.waitForSelector('.progress-view');
@@ -496,6 +478,7 @@ try {
   await rolloverContext.close();
 
   assert(pageErrors.length === 0, `Browser errors: ${pageErrors.join(' | ')}`);
+  assert(coachRequests.length === 0, 'The running log still invokes the automated Coach.');
   console.log(JSON.stringify({
     navigation: navLabels,
     historyWeeksRevealed: `${initialVisibleWeeks}→${expandedVisibleWeeks}`,
@@ -512,8 +495,7 @@ try {
     splitColumnInspection: 'hover + focus + tap',
     mobileRunOverview: 'directly below map',
     runBestEfforts: runBestEffortCount,
-    progressZoneLedger: true,
-    adaptiveZones: true,
+    bakkenIntervalPaces: true,
     bestEffortGroups: bestEffortGroupCount,
     canonicalRead: progressRead,
     weeklyTotals: 'distance + time + elevation',
@@ -523,9 +505,7 @@ try {
     persistentLogProgressState: true,
     progressSections: 'load + fitness + bests + zones + gym',
     gymSession: 'save + reopen + preserved history + session/Progress history',
-    planSections: 'week + goal + more',
-    scullionBuckets: 8,
-    goalControls: true,
+    oldPlanLink: 'Log',
     browserBack: true,
     browserErrors: pageErrors.length,
   }, null, 2));

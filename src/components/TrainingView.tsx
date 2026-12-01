@@ -18,6 +18,7 @@ import {
   TrendingUp,
   Zap,
 } from 'lucide-react';
+import { workoutIntent } from '../data/weeklyEvidence';
 import { formatPace } from '../analysis/fatigue';
 import { streamBestEffortsForActivity } from '../analysis/bestEfforts';
 import {
@@ -123,13 +124,14 @@ interface CalendarDay {
 }
 
 type MetricTone = 'easy' | 'moderate' | 'hard' | 'danger' | 'muted';
-type RunKind = 'easy' | 'steady' | 'long' | 'session';
+type RunKind = 'easy' | 'session' | 'unknown';
 
 interface RunClassification {
   key: RunKind;
   label: string;
   tone: MetricTone;
-  reasons: string[];
+  summary: string;
+  evidence: string;
 }
 
 interface TrainingZone {
@@ -228,10 +230,6 @@ export function TrainingView({
   const scoped = useMemo(
     () => scopeLoadModel(loadModel, gymSessions, dailyCheckins, currentWeekId),
     [currentWeekId, dailyCheckins, gymSessions, loadModel],
-  );
-  const trainingZoneModel = useMemo(
-    () => buildTrainingZoneModel(physiology, loadModel.thresholds),
-    [physiology, loadModel.thresholds],
   );
   const planByDate = useMemo(() => new Map(planDays.map((day) => [day.date, day])), [planDays]);
   const recoveryByDay = useRecoveryByDay(recoveryNights);
@@ -614,7 +612,6 @@ export function TrainingView({
             detail={previewDetail}
             session={previewSession}
             loading={previewLoading}
-            zones={trainingZoneModel.zones}
             thresholdPaceSecPerKm={loadModel.thresholds.thresholdPaceSecPerKm}
             planDay={previewPlanDay}
             recoveryByDay={recoveryByDay}
@@ -733,7 +730,7 @@ function WeekBlock({
           <div className="training-week-title-group">
             <p>{week.label}</p>
             {currentWeek && <span className="current-week-marker">This week</span>}
-            <h3>{week.status}</h3>
+            <h3>{currentWeek ? 'Week to date' : `${week.load.toFixed(0)} training load`}</h3>
           </div>
           <WeekTotalReadout
             label={week.label}
@@ -761,7 +758,7 @@ function WeekBlock({
           <Metric label="Load" value={week.load.toFixed(1)} />
           <Metric label="Fitness" value={week.fitness.toFixed(1)} />
           <Metric label="Fatigue" value={week.fatigue.toFixed(1)} />
-          <Metric label="Freshness" value={week.freshness.toFixed(1)} />
+          <Metric label="Load balance" value={week.freshness.toFixed(1)} />
           <Metric label="Ramp" value={week.acwr.toFixed(2)} />
         </div>
         <div className="week-risk-row">
@@ -986,15 +983,15 @@ function WeekTotalReadout({
   durationHours: number;
   runCount: number;
   gymCount: number;
-  intensityMinutes: number;
+  intensityMinutes: number | null;
 }) {
   return (
     <div className="week-total-readout" aria-label={`${label} totals`}>
       <div><span>Distance</span><strong>{distanceKm.toFixed(1)} km</strong></div>
       <div><span>Time</span><strong>{formatHoursMinutes(durationHours)}</strong></div>
       <div><span>Gym</span><strong>{gymCount}</strong></div>
-      <div title="Recorded lap time in threshold and VO₂/high-intensity zones">
-        <span>Intensity</span><strong>{intensityMinutes} min</strong>
+      <div title="Estimated minutes from recorded lap paces">
+        <span>Intensity</span><strong>{intensityMinutes == null ? '—' : `${intensityMinutes} min`}</strong>
       </div>
       <small>{runCount} {runCount === 1 ? 'run' : 'runs'}</small>
     </div>
@@ -1237,7 +1234,6 @@ function CalendarRunCard({
   onPrefetch?: (id: string) => void;
 }) {
   const activity = session.activity;
-  const effortTone = toneForEffort(session.externalIntensityFactor);
   const runKind = classifyRun(session);
   const openPreview = () => onPreview?.(activity.id);
   const lapProfileViews = useMemo(() => {
@@ -1250,7 +1246,7 @@ function CalendarRunCard({
     <button
       type="button"
       data-activity-id={activity.id}
-      className={`calendar-run-card tone-${effortTone} run-${runKind.key}${active ? ' active' : ''}${session.hardLoad > 0 ? ' hard' : ''}`}
+      className={`calendar-run-card tone-${runKind.tone} run-${runKind.key}${active ? ' active' : ''}`}
       onPointerEnter={() => onPrefetch?.(activity.id)}
       onFocus={() => onPrefetch?.(activity.id)}
       onClick={openPreview}
@@ -1260,12 +1256,12 @@ function CalendarRunCard({
           <strong>{activity.name}</strong>
           <small>{formatRunTime(activity.startDateLocal || activity.startDate)}</small>
         </span>
-        <span className={`calendar-run-type tone-${runKind.tone}`} title={runKind.reasons.join('\n')}>
+        <span className={`calendar-run-type tone-${runKind.tone}`} title={runKind.evidence}>
           {runKind.label}
         </span>
       </span>
-      <span className={`calendar-run-reason tone-${runKind.tone}`} title={runKind.reasons.join(' ')}>
-        {calendarRunSummary(runKind.key)}
+      <span className={`calendar-run-reason tone-${runKind.tone}`} title={runKind.evidence}>
+        {runKind.summary}
       </span>
       {lapProfileViews.length >= 2 && <MiniLapProfile laps={lapProfileViews} />}
       {activity.activityNote && (
@@ -1393,7 +1389,6 @@ function ActivityDetailPage({
   detail,
   session,
   loading,
-  zones,
   thresholdPaceSecPerKm,
   planDay,
   recoveryByDay,
@@ -1403,7 +1398,6 @@ function ActivityDetailPage({
   detail: ActivityDetail | null;
   session: SessionLoad;
   loading: boolean;
-  zones: TrainingZone[];
   thresholdPaceSecPerKm: number;
   planDay?: TrainingPlanDay;
   recoveryByDay: ReadonlyMap<string, RecoveryNight>;
@@ -1415,7 +1409,6 @@ function ActivityDetailPage({
   const lapSplits = detail ? buildActivityLaps(detail, thresholdPaceSecPerKm) : [];
   const recordedLapSplits = lapSplits.filter((lap) => lap.source === 'recorded');
   const kilometreSplits = detail ? buildDerivedKilometreLaps(detail, thresholdPaceSecPerKm) : [];
-  const hrZoneTotals = detail ? buildHrZoneTotals(detail, zones) : undefined;
   const bestEfforts = detail ? streamBestEffortsForActivity({
     id: detail.id,
     name: detail.name,
@@ -1430,7 +1423,7 @@ function ActivityDetailPage({
     ? powerPeakEfforts({ timeSec: detail.streams.timeSec, powerWatts: detail.streams.power })
     : [];
   const runKind = classifyRun(session);
-  const plannedText = planDay?.plannedText.trim() || planDay?.legacyPlannedText.trim();
+  const flags = session.flags.filter(flag => flag !== 'quality load');
 
   return (
     <section className="activity-detail-page">
@@ -1467,7 +1460,6 @@ function ActivityDetailPage({
             </div>
             <ActivityNoteEditor activityId={activity.id} note={activity.activityNote ?? ''} onSave={onSaveNote} />
             <ActivityWeatherPanel activity={activity} />
-            <ActivityEffortStrip totals={hrZoneTotals} loading={loading} />
             <ActivityBestEfforts groups={bestEfforts} powerPeaks={powerPeaks} loading={loading} />
             <section className="activity-analysis-panel" aria-labelledby="activity-analysis-heading">
               <header className="activity-analysis-heading">
@@ -1488,7 +1480,6 @@ function ActivityDetailPage({
                   loading={loading}
                   title="Device-recorded laps"
                   sourceLabel="Garmin lap button / auto lap"
-                  showStrideDefinition
                 />
               )}
               <LapSplitsTable
@@ -1509,24 +1500,11 @@ function ActivityDetailPage({
                 <Metric label="W/bpm" value={session.powerHrRatio?.toFixed(2) ?? '-'} />
                 <Metric label="Split" value={split ? `${formatPace(split.first)} / ${formatPace(split.second)}` : formatDecoupling(activity.decouplingPct)} />
               </div>
-              {session.flags.length > 0 && <div className="preview-flags">{session.flags.map((flag) => <span key={flag}>{flag}</span>)}</div>}
+              {flags.length > 0 && <div className="preview-flags">{flags.map((flag) => <span key={flag}>{flag}</span>)}</div>}
             </section>
           </div>
 
           <aside className="activity-detail-sidebar">
-            {plannedText && (
-              <section className="activity-plan-match" aria-label="Planned and completed session">
-                <div>
-                  <small>Planned</small>
-                  <strong>{plannedText}</strong>
-                </div>
-                <span aria-hidden="true">→</span>
-                <div>
-                  <small>Completed</small>
-                  <strong>{runKind.label} run</strong>
-                </div>
-              </section>
-            )}
             <RunRead classification={runKind} session={session} />
             <PrimaryRunMetrics activity={activity} session={session} />
             <RunRecovery byDay={recoveryByDay} day={session.day} />
@@ -1724,14 +1702,14 @@ function formatPeakDuration(seconds: number): string {
 }
 
 function RunRead({ classification, session }: { classification: RunClassification; session: SessionLoad }) {
-  const tags = [classification.label, formatLoadSource(session.loadSource), ...session.flags].slice(0, 3);
+  const tags = [classification.label, formatLoadSource(session.loadSource)];
   return (
     <section className={`activity-run-read tone-${classification.tone}`} aria-label="Run classification">
       <header>
         <span>Run read</span>
-        <strong>{runReadHeadline(classification.key)}</strong>
+        <strong>{classification.summary}</strong>
       </header>
-      <p>{runReadCopy(classification.key, session)}</p>
+      <p>{classification.evidence}</p>
       <div>{tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
     </section>
   );
@@ -1748,32 +1726,6 @@ function PrimaryRunMetrics({ activity, session }: { activity: ActivitySummary; s
       <Metric label="Load" value={session.load.toFixed(1)} />
     </div>
   );
-}
-
-function runReadHeadline(kind: RunKind): string {
-  switch (kind) {
-    case 'session': return 'Quality session';
-    case 'long': return 'Long aerobic load';
-    case 'steady': return 'Controlled aerobic';
-    case 'easy': return 'Easy aerobic';
-  }
-}
-
-function runReadCopy(kind: RunKind, session: SessionLoad): string {
-  const pacePct = Math.round(session.externalIntensityFactor * 100);
-  const hrRead = session.heartRateIntensityFactor
-    ? ` Average heart rate sat at ${Math.round(session.heartRateIntensityFactor * 100)}% of estimated threshold.`
-    : '';
-  switch (kind) {
-    case 'session':
-      return `This registered as quality work, with pace at ${pacePct}% of estimated threshold speed.${hrRead} The load model recorded ${session.load.toFixed(1)} stress from the available run evidence.`;
-    case 'long':
-      return `This registered as a long aerobic run: load reached ${session.load.toFixed(1)} without crossing a quality-work intensity threshold. Pace averaged ${pacePct}% of estimated threshold speed.${hrRead}`;
-    case 'steady':
-      return `This was controlled aerobic work. Pace averaged ${pacePct}% of estimated threshold speed and the session load was ${session.load.toFixed(1)}.${hrRead}`;
-    case 'easy':
-      return `This stayed in the easy aerobic range. Pace averaged ${pacePct}% of estimated threshold speed and the session load was ${session.load.toFixed(1)}.${hrRead}`;
-  }
 }
 
 function ActivityEffortStrip({ totals, loading }: { totals?: HrZoneTotal[]; loading: boolean }) {
@@ -1879,13 +1831,11 @@ function LapSplitsTable({
   loading,
   title,
   sourceLabel,
-  showStrideDefinition = false,
 }: {
   splits: ActivityLapView[];
   loading: boolean;
   title: string;
   sourceLabel: string;
-  showStrideDefinition?: boolean;
 }) {
   return (
     <section className="preview-lap-splits" aria-label={title}>
@@ -1905,7 +1855,6 @@ function LapSplitsTable({
                 <th>Pace</th>
                 <th>HR avg</th>
                 <th>HR max</th>
-                <th>Zone</th>
                 <th>W</th>
               </tr>
             </thead>
@@ -1919,7 +1868,6 @@ function LapSplitsTable({
                   <td data-label="Pace (/km)">{formatCompactPace(split.paceSecPerKm)}</td>
                   <td data-label="HR avg (bpm)">{split.averageHeartRate ? Math.round(split.averageHeartRate) : '-'}</td>
                   <td data-label="HR max (bpm)">{split.maxHeartRate ? Math.round(split.maxHeartRate) : '-'}</td>
-                  <td data-label="Zone"><span className={`lap-zone zone-${split.zone.key}`}>{split.zone.label}</span></td>
                   <td data-label="Power (W)">{split.averagePower ? Math.round(split.averagePower) : '-'}</td>
                 </tr>
               ))}
@@ -1929,7 +1877,6 @@ function LapSplitsTable({
       ) : (
         <div className="split-placeholder compact">{loading ? `Loading ${title.toLowerCase()}.` : `${title} are unavailable for this run.`}</div>
       )}
-      {showStrideDefinition && splits.length > 0 && <p className="lap-zone-definition">Strides are recorded laps under 200 m at a distinctly faster pace than the run average.</p>}
     </section>
   );
 }
@@ -2376,19 +2323,6 @@ function toneForLoad(load: number): MetricTone {
   return 'easy';
 }
 
-function toneForEffort(intensityFactor: number): MetricTone {
-  if (intensityFactor >= 0.96) {
-    return 'danger';
-  }
-  if (intensityFactor >= 0.88) {
-    return 'hard';
-  }
-  if (intensityFactor >= 0.76) {
-    return 'moderate';
-  }
-  return 'easy';
-}
-
 function toneForHeartRate(session: SessionLoad): MetricTone {
   if (!session.activity.averageHeartRate) {
     return 'muted';
@@ -2428,79 +2362,17 @@ function toneForElevation(elevationGainM: number): MetricTone {
   return 'muted';
 }
 
-function classifyRun(session: SessionLoad): RunClassification {
-  const paceIf = session.externalIntensityFactor;
-  const hrIf = session.heartRateIntensityFactor;
-  const powerIf = session.powerIntensityFactor;
-  const sessionReasons: string[] = [];
-
-  if (paceIf >= 0.85) {
-    sessionReasons.push(`Pace IF ${paceIf.toFixed(2)} is >= 0.85, the session threshold for quality pace work.`);
+function classifyRun({ activity }: SessionLoad): RunClassification {
+  switch (activity.workoutIntent ?? workoutIntent(activity.name)) {
+    case 'declared_easy':
+      return { key: 'easy', label: 'Easy', tone: 'easy', summary: 'Easy run', evidence: 'The activity title or workout report identifies this as an easy run.' };
+    case 'declared_quality':
+      return { key: 'session', label: 'Session', tone: 'danger', summary: 'Quality session', evidence: 'The activity title or workout report identifies a quality session.' };
+    case 'repeated_work_laps':
+      return { key: 'session', label: 'Intervals', tone: 'hard', summary: 'Repeated efforts', evidence: 'The recorded laps show repeated faster efforts with slower laps between them.' };
+    case 'unclassified':
+      return { key: 'unknown', label: 'Run', tone: 'muted', summary: 'Intensity unknown', evidence: 'The workout report, activity title and recorded laps do not establish its intensity.' };
   }
-  if ((hrIf ?? 0) >= 0.92) {
-    sessionReasons.push(`HR IF ${formatOptionalIf(hrIf)} is >= 0.92, so the heart-rate cost looks session-like.`);
-  }
-  if ((powerIf ?? 0) >= 0.88) {
-    sessionReasons.push(`Power IF ${formatOptionalIf(powerIf)} is >= 0.88, so the power cost looks session-like.`);
-  }
-  if (session.flags.includes('quality load')) {
-    sessionReasons.push('The load model flagged this run as quality load from its combined stress signals.');
-  }
-
-  if (sessionReasons.length > 0) {
-    return { key: 'session', label: 'Session', tone: 'danger', reasons: sessionReasons };
-  }
-
-  if (session.load >= 70) {
-    return {
-      key: 'long',
-      label: 'Long easy',
-      tone: 'hard',
-      reasons: [
-        `Session load ${session.load.toFixed(1)} is >= 70, which marks a long aerobic stress day.`,
-        `No session threshold was crossed: pace IF ${paceIf.toFixed(2)}, HR IF ${formatOptionalIf(hrIf)}, power IF ${formatOptionalIf(powerIf)}.`,
-      ],
-    };
-  }
-
-  if (session.externalIntensityFactor >= 0.76) {
-    return {
-      key: 'steady',
-      label: 'Steady',
-      tone: 'moderate',
-      reasons: [
-        `Pace IF ${paceIf.toFixed(2)} is between 0.76 and 0.84, the steady training band.`,
-        `Session load ${session.load.toFixed(1)} is below 70, so this is not labelled as a long run.`,
-      ],
-    };
-  }
-
-  return {
-    key: 'easy',
-    label: 'Easy',
-    tone: 'easy',
-    reasons: [
-      `Pace IF ${paceIf.toFixed(2)} is below 0.76, the steady threshold.`,
-      `No HR, power, or combined-load flag crossed the session thresholds.`,
-    ],
-  };
-}
-
-function calendarRunSummary(kind: RunKind): string {
-  switch (kind) {
-    case 'session':
-      return 'Quality work';
-    case 'long':
-      return 'Long aerobic load';
-    case 'steady':
-      return 'Controlled aerobic';
-    case 'easy':
-      return 'Low stress';
-  }
-}
-
-function formatOptionalIf(value?: number): string {
-  return value === undefined || !Number.isFinite(value) ? '-' : value.toFixed(2);
 }
 
 function formatHrCostResidual(value?: number): string {

@@ -1,9 +1,8 @@
 # Lydiard
 
-A running diary with a coach behind it: a Strava-style training log with direct activity notes,
-all-time and seasonal best efforts, clear weekly progression, and an editable future plan. The
-deeper physiology and load models remain available without dominating the daily workflow. Runs free
-on Cloudflare with no always-on local machine.
+A Strava-style running diary with activity notes, routes, best efforts, gym sessions and weekly
+progress. A read-only evidence API lets a connected agent inspect the recorded training history.
+The app runs on Cloudflare with no always-on local machine.
 
 The code is MIT-licensed and meant to be deployed by anyone. Each deployment keeps its own data:
 training history lives in your own Cloudflare D1 instance, and the read API sits behind a site
@@ -11,14 +10,13 @@ password you set. Nothing personal is in this repository — see [Your own data]
 
 ## Screenshots
 
-Every shot below is fixture data, not real training. The same three destinations work at both sizes.
+Every shot below is fixture data, not real training. The Log and Progress views work at both sizes.
 
 | | Desktop | Mobile |
 | --- | --- | --- |
 | **Log** — the week you are in, run by run | ![Training log on desktop](docs/screenshots/log-desktop.png) | ![Training log on a phone](docs/screenshots/log-mobile.png) |
 | **A run** — route, read, splits and your note | ![A single run on desktop](docs/screenshots/activity-desktop.png) | ![A single run on a phone](docs/screenshots/activity-mobile.png) |
 | **Progress** — weekly totals, zones and bests | ![Progress on desktop](docs/screenshots/progress-desktop.png) | ![Progress on a phone](docs/screenshots/progress-mobile.png) |
-| **Plan** — the goal and the week ahead | ![Plan on desktop](docs/screenshots/plan-desktop.png) | ![Plan on a phone](docs/screenshots/plan-mobile.png) |
 
 To regenerate them, seed the fixture into a throwaway D1 store so no real training data is captured,
 serve it, then shoot both sizes:
@@ -61,23 +59,15 @@ run in **both** the Worker and the browser.
 
 - **Phone-accessible web app:** the built React app is deployed as Cloudflare Worker static assets
   on the same `workers.dev` host as the API, so there is no separate frontend server to run.
-- **Three clear destinations:** Log answers what you did and how it felt, Progress shows how training
-  is moving, and Plan shows what to do next. The URL preserves the current destination and activity.
+- **Log and Progress:** Log shows what you did and how it felt. Progress shows how training changes over time. The URL preserves the current destination and activity.
 - **Training log with notes:** the default page is a week-grouped run log. Open any run to add an
-  activity-specific note, see its ordinary facts and route, then expand splits, zones, and load
+  activity-specific note, see its ordinary facts and route, then inspect splits and load
   diagnostics only when useful.
 - **Progress and personal bests:** paged weekly time/distance views with both values in each week's
   readout, separate calendar-week and rolling seven-day totals, one consistent current-load read,
   explicit All time / Season best-effort scopes for 200m through marathon, and fastest measured
   distance segments on each individual run.
-- **One visible future plan:** the deterministic coach proposes an approval-gated 1–3 week block,
-  while a connected GPT can discuss and publish an agreed, deeply specified 1–12 week plan grounded
-  in current performance plus your own [wisdom files](wisdom/README.md). Both use the same editable Plan
-  surface. Legacy RUNMASTER rows remain collapsed provenance rather than a competing plan.
-- **Plan-impact forecast:** proposed and accepted running sessions project the same power-first
-  exponentially weighted 7-day/42-day stress balance used by the coach across the next 21 days.
-  Current, peak, end, daily-zone, and weekly-dose reads update after date/duration edits, with
-  explicit stress provenance and no claim that a load ratio is an injury probability.
+- **Bakken Golden Zone:** recent measured best efforts supply interval paces in Progress.
 - **Route explorer:** the all-routes MapLibre view remains available under settings as a secondary
   tool, with fatigue / pace / recency coloring and range controls.
 - **Cloud sync:** a GitHub Action triggered every 30 minutes runs `garmin-health-data`, verifies the SQLite DB,
@@ -239,7 +229,7 @@ and Cloudflare's [Cron Trigger guide](https://developers.cloudflare.com/workers/
 npm run build          # typecheck app + production bundle
 npm run typecheck:worker
 npm run coach:smoke    # deterministic physiology/load/plan/adaptation invariants
-npm run product:smoke  # Log/notes/PBs/Plan mobile journey against the local Worker
+npm run product:smoke  # Log/notes/PBs/Golden Zone mobile journey against the local Worker
 npm run mobile-note:smoke  # mobile Log note sizing/focus check against the local Worker
 npm run weekly-totals:smoke  # Progress weekly-totals and Log sleep/HRV charts: thumb-scrub, readout, open-in-Log, overflow
 npm run lap-profile:smoke     # lap zones, split drill-down, and Log/Progress intensity-minute calculation

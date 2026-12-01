@@ -248,7 +248,7 @@ function titleForMetric(metric: TrendMetricKey): string {
   }
 
   if (metric === 'easyPace') {
-    return 'Easy pace at fixed HR';
+    return 'Summary pace estimate';
   }
 
   if (metric === 'threshold') {

@@ -157,11 +157,14 @@ export interface LapProfilePoint {
   distanceKm: number;
 }
 
+export type WorkoutIntent = 'declared_easy' | 'declared_quality' | 'repeated_work_laps' | 'unclassified';
+
 /**
  * Per-activity record served by the API and drawn on the map. This is the
  * durable, queryable shape stored in D1 (one row per synced activity).
  */
 export interface ActivitySummary {
+  workoutIntent?: WorkoutIntent;
   id: string;
   name: string;
   sportType: string;

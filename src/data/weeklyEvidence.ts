@@ -1,4 +1,4 @@
-import type { ActivityLap } from '../types';
+import type { ActivityLap, WorkoutIntent } from '../types';
 
 export function monday(day: string): string {
   const d = new Date(day + 'T00:00:00Z');
@@ -19,7 +19,7 @@ interface WeekRun {
 }
 
 /** A run title can declare intent. Only a repeated work/recovery pattern adds evidence from laps. */
-export function workoutIntent(name: string | null, laps: ActivityLap[] = [], declared?: string | null) {
+export function workoutIntent(name: string | null, laps: ActivityLap[] = [], declared?: string | null): WorkoutIntent {
   if (declared) {
     if (['easy_continuous', 'recovery_run', 'easy_with_strides'].includes(declared)) return 'declared_easy';
     if (['threshold_intervals', 'high_intensity_intervals', 'hill_repetitions', 'race', 'time_trial'].includes(declared))

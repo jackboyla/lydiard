@@ -5271,7 +5271,7 @@ dd {
     bottom: 0;
     z-index: 120;
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     min-height: calc(72px + env(safe-area-inset-bottom));
     padding: 7px 8px calc(8px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
@@ -7958,7 +7958,7 @@ dd {
   }
 
   .mobile-bottom-nav {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .mobile-bottom-nav span {
@@ -8721,7 +8721,7 @@ body {
     background: rgba(255, 253, 248, 0.94);
     box-shadow: 0 12px 38px rgba(54, 47, 34, 0.18);
     backdrop-filter: blur(18px);
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .mobile-bottom-nav button {
@@ -13569,8 +13569,8 @@ select {
   .lap-split-table td:nth-child(3),
   .lap-split-table th:nth-child(7),
   .lap-split-table td:nth-child(7),
-  .lap-split-table th:nth-child(9),
-  .lap-split-table td:nth-child(9) {
+  .lap-split-table th:last-child,
+  .lap-split-table td:last-child {
     display: none;
   }
 

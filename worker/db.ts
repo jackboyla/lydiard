@@ -11,6 +11,7 @@ import type {
   TrainingPlanDay,
   WeeklyRunBlock,
 } from '../src/types';
+import { workoutIntent } from '../src/data/weeklyEvidence';
 import { correctStoredWeeks } from './weeklyEvidence';
 import { bestEffortsForActivity } from '../src/analysis/bestEfforts';
 import type { ImportedActivity } from '../src/data/deriveWeekly';
@@ -243,6 +244,7 @@ interface ActivityRow {
   decoupling_pct: number | null;
   activity_note?: string | null;
   laps_json?: string | null;
+  declared_workout_type?: string | null;
 }
 
 function rowToActivity(row: ActivityRow): StoredActivity {
@@ -284,7 +286,10 @@ const MAX_LAP_PROFILE_LAPS = 60;
  * fewer than two usable laps — a single whole-run lap conveys no structure.
  */
 export function compactLapProfile(lapsJson: string | null | undefined): LapProfilePoint[] | undefined {
-  const laps = parseJson<ActivityLap[]>(lapsJson ?? null);
+  return compactRecordedLaps(parseJson<ActivityLap[]>(lapsJson ?? null));
+}
+
+function compactRecordedLaps(laps: ActivityLap[] | undefined): LapProfilePoint[] | undefined {
   if (!Array.isArray(laps) || laps.length < 2) return undefined;
   const points: LapProfilePoint[] = [];
   for (const lap of laps) {
@@ -321,7 +326,7 @@ export async function getActivities(
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const result = await db
     .prepare(
-      `SELECT a.*, NULLIF(f.note, '') AS activity_note, s.laps AS laps_json
+      `SELECT a.*, NULLIF(f.note, '') AS activity_note, f.declared_workout_type, s.laps AS laps_json
        FROM activities a
        LEFT JOIN activity_feedback f ON f.activity_id = a.id
        LEFT JOIN activity_streams s ON s.activity_id = a.id
@@ -330,10 +335,15 @@ export async function getActivities(
     )
     .bind(...binds)
     .all<ActivityRow>();
-  return (result.results ?? []).map((row) => ({
-    ...rowToActivity(row),
-    lapProfile: compactLapProfile(row.laps_json),
-  }));
+  return (result.results ?? []).map((row) => {
+    const stored = parseJson<ActivityLap[]>(row.laps_json ?? null);
+    const laps = Array.isArray(stored) ? stored.filter(lap => lap != null) : [];
+    return {
+      ...rowToActivity(row),
+      lapProfile: compactRecordedLaps(laps),
+      workoutIntent: workoutIntent(row.name, laps, row.declared_workout_type),
+    };
+  });
 }
 
 // Weekly derivation needs neither routes nor lap profiles from the diary feed.

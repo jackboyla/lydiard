@@ -8,7 +8,9 @@ import {
   criticalPowerNeedsReview,
   buildHrCostBaseline,
   buildPowerDurationCurve,
+  powerPeakEfforts,
   estimatePhysiology,
+  effectiveCriticalPower,
   isHardTrainingRun,
   scoreLydiardSession,
   type AthleteFeedback,
@@ -469,6 +471,39 @@ function buildAdaptiveZoneReviewHistory(
     })
     .filter((entry): entry is AdaptiveZoneReviewHistoryEntry => entry !== undefined)
     .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt));
+}
+
+/** The Fitness charts use recorded samples and the saved CP. Opening a chart never runs a zone review. */
+export async function getDurationProfiles(db: D1Database, now = new Date()) {
+  const asOf = now.toISOString();
+  const from = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * DAY_MS).toISOString();
+  const hrFrom = new Date(now.getTime() - 90 * DAY_MS).toISOString();
+  const [rows, savedZones, cpHistory] = await Promise.all([
+    db.prepare(`SELECT a.id, a.name, a.sport_type, a.start_date, a.max_heartrate,
+        s.time_s, s.power, CASE WHEN a.start_date >= ?3 THEN s.heartrate END AS heartrate
+      FROM activities a JOIN activity_streams s ON s.activity_id = a.id
+      WHERE a.start_date BETWEEN ?1 AND ?2 AND s.time_s IS NOT NULL
+        AND (s.power IS NOT NULL OR (a.start_date >= ?3 AND s.heartrate IS NOT NULL))
+      ORDER BY a.start_date`).bind(from, asOf, hrFrom)
+      .all<Pick<CoachActivityRow, 'id' | 'name' | 'sport_type' | 'start_date' | 'max_heartrate' | 'time_s' | 'power' | 'heartrate'>>(),
+    getAdaptiveZoneEstimateAsOf(db, asOf),
+    getCriticalPowerHistory(db, { to: asOf }),
+  ]);
+  const activities = rows.results.map(row => ({
+    id: row.id, name: row.name, sportType: row.sport_type, startDate: row.start_date,
+    maxHeartRate: row.max_heartrate ?? undefined,
+    streams: { timeSec: parseNumberArray(row.time_s), powerWatts: parseNumberArray(row.power), heartRateBpm: parseNumberArray(row.heartrate) },
+  }));
+  const peaks = activities.map(activity => ({
+    activityId: activity.id, activityDate: activity.startDate, peaks: powerPeakEfforts(activity.streams),
+  }));
+  const datedCp = effectiveCriticalPower(cpHistory, asOf);
+  const savedCp = storedAdaptivePhysiology(savedZones)?.canonicalCriticalPower?.watts;
+  return {
+    powerDuration: buildPowerDurationCurve(peaks, asOf),
+    heartRateDuration: buildHeartRateDurationProfile(activities, asOf),
+    criticalPowerWatts: datedCp && datedCp.confidence >= 0.45 ? datedCp.criticalPowerWatts : savedCp,
+  };
 }
 
 async function getCoachActivitiesWithStreams(

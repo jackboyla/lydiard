@@ -17,9 +17,7 @@ export default function WeeklyIntensityChart({ loadModel, today }: { loadModel: 
         from,
         to,
         hasLaps,
-        minutes: sessions.length > 0 && !hasLaps
-          ? null
-          : weeklyIntensityMinutes(sessions, loadModel.thresholds.thresholdPaceSecPerKm),
+        minutes: weeklyIntensityMinutes(sessions, loadModel.thresholds.thresholdPaceSecPerKm),
       };
     });
   }, [loadModel, months, today]);
@@ -51,7 +49,7 @@ export default function WeeklyIntensityChart({ loadModel, today }: { loadModel: 
                   const week = entries[0]?.payload;
                   return week ? `${formatShortDate(week.from)} – ${formatShortDate(week.to)}` : '';
                 }}
-                formatter={(minutes) => minutes == null ? 'No lap data' : `${minutes} min`}
+                formatter={(minutes) => minutes == null ? 'Incomplete lap data' : `${minutes} min`}
                 contentStyle={{ background: 'var(--surface)', borderColor: 'var(--border-soft)' }}
                 itemStyle={{ color: 'var(--text)' }}
                 cursor={{ stroke: 'var(--border)' }}
@@ -59,7 +57,7 @@ export default function WeeklyIntensityChart({ loadModel, today }: { loadModel: 
               <Line
                 type="linear"
                 dataKey="minutes"
-                name="Recorded intensity"
+                name="Estimated intensity"
                 stroke="var(--accent)"
                 strokeWidth={2}
                 dot={{ r: 2, fill: 'var(--accent)' }}
@@ -72,7 +70,7 @@ export default function WeeklyIntensityChart({ loadModel, today }: { loadModel: 
       ) : (
         <p className="progress-zone-empty">No recorded running laps in this range.</p>
       )}
-      <p className="progress-zone-method">Counts time in recorded threshold and high-intensity laps. Weeks start on Monday (UTC).</p>
+      <p className="progress-zone-method">Estimates minutes at or above 88% of threshold speed from recorded lap paces. Short strides are excluded. Gaps mark incomplete lap data. Weeks start on Monday (UTC).</p>
     </section>
   );
 }
