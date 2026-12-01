@@ -13,6 +13,7 @@ export interface Env {
 
   // Agent access
   AGENT_API_KEY: string; // secret — bearer token for /api/agent/*
+  ARCHIVE_API_KEY?: string; // attaches source archives to existing activities only
   INGEST_API_KEY?: string; // optional separate bearer token for external Garmin/file ingest
 
   // Owner credential for this single-athlete installation.

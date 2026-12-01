@@ -74,10 +74,14 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
     const expected = c.env.INGEST_API_KEY;
     const header = c.req.header('Authorization') ?? '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-    if (!expected || bearer !== expected) {
-      return c.json({ error: 'Unauthorized. Provide the ingest key via Bearer header.' }, 401);
+    if (expected && bearer === expected) return next();
+    const sourcePath = /^\/api\/ingest\/activities\/(garmin-\d+)\/sources\/(?:fit|garmin-metrics)$/.exec(c.req.path);
+    if (c.req.method === 'PUT' && sourcePath && c.env.ARCHIVE_API_KEY && bearer === c.env.ARCHIVE_API_KEY) {
+      const known = await c.env.lydiard.prepare('SELECT 1 FROM activities WHERE id=?').bind(sourcePath[1]).first();
+      if (!known) return c.json({ error: 'Activity not found.' }, 404);
+      return next();
     }
-    await next();
+    return c.json({ error: 'An authorized import credential is required.' }, 401);
   });
 
   app.put('/activities/:id/sources/:kind', async (c) => {
