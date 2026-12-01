@@ -84,9 +84,9 @@ export async function storeSource(
   hash: string,
   bytes: WorkerStream | ArrayBuffer | Uint8Array,
 ) {
-  const put = await env.ACTIVITY_SOURCES.put(hash, bytes, {
+  // R2 verifies the digest before writing. Retrying this key can only store the same bytes.
+  const object = await env.ACTIVITY_SOURCES.put(hash, bytes, {
     sha256: hash,
-    onlyIf: { etagDoesNotMatch: '*' },
     httpMetadata: {
       contentType:
         kind === 'fit'
@@ -96,7 +96,6 @@ export async function storeSource(
             : 'application/json',
     },
   });
-  const object = put ?? (await env.ACTIVITY_SOURCES.head(hash));
   if (!object) throw new Error('Stored activity source missing');
   await env.lydiard
     .prepare(
