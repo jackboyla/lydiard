@@ -2538,8 +2538,10 @@ async function replaceActivityBestEfforts(
     distanceM: completeSamples(streams.distanceM),
   });
   const computedAt = new Date().toISOString();
+  const labels = groups.map((group) => group.label);
+  const obsolete = labels.length ? ` AND distance_label NOT IN (${labels.map(() => '?').join(',')})` : '';
   await db.batch([
-    db.prepare('DELETE FROM activity_best_efforts WHERE activity_id = ?1').bind(activity.id),
+    db.prepare('DELETE FROM activity_best_efforts WHERE activity_id = ?' + obsolete).bind(activity.id, ...labels),
     ...groups.map((group) => {
       const effort = group.efforts[0];
       return db
@@ -2547,7 +2549,14 @@ async function replaceActivityBestEfforts(
           `INSERT INTO activity_best_efforts (
              activity_id, distance_label, distance_km, seconds, pace_sec_per_km,
              source, segment_start_sec, segment_end_sec, computed_at
-           ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`,
+           ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+           ON CONFLICT(activity_id,distance_label) DO UPDATE SET
+             (distance_km,seconds,pace_sec_per_km,source,segment_start_sec,segment_end_sec,computed_at) =
+             (excluded.distance_km,excluded.seconds,excluded.pace_sec_per_km,excluded.source,
+              excluded.segment_start_sec,excluded.segment_end_sec,excluded.computed_at)
+           WHERE (distance_km,seconds,pace_sec_per_km,source,segment_start_sec,segment_end_sec) IS NOT
+             (excluded.distance_km,excluded.seconds,excluded.pace_sec_per_km,excluded.source,
+              excluded.segment_start_sec,excluded.segment_end_sec)`,
         )
         .bind(
           activity.id,
