@@ -1,20 +1,17 @@
-import { GAP_PRESERVING_CHART } from '../src/types';
-import { measured, completeSamples } from '../src/data/sensorSeries';
 // Pure stream utilities: downsampling, line simplification, and true
 // first-half/second-half HR-pace decoupling. No runtime dependencies.
 
-import { classifyWorkout } from '../src/data/workoutEvidence';
-import type { ActivityStreams, SensorSeries } from '../src/types';
+import type { ActivityStreams } from '../src/types';
 
 export interface RawStreams {
   time?: number[];
   latlng?: Array<[number, number]>;
-  heartrate?: SensorSeries;
-  cadence?: SensorSeries;
-  power?: SensorSeries;
-  velocity_smooth?: SensorSeries;
-  altitude?: SensorSeries;
-  distance?: SensorSeries;
+  heartrate?: number[];
+  cadence?: number[];
+  power?: number[];
+  velocity_smooth?: number[];
+  altitude?: number[];
+  distance?: number[];
 }
 
 const MAX_STREAM_POINTS = 1200;
@@ -34,7 +31,7 @@ export function decimate<T>(values: T[] | undefined, max: number, stride: number
     out.push(values[i]);
   }
   const last = values[values.length - 1];
-  if ((values.length - 1) % stride !== 0) {
+  if (out[out.length - 1] !== last) {
     out.push(last);
   }
   return out;
@@ -122,11 +119,10 @@ export function normalizeStreams(raw: RawStreams): ActivityStreams {
   const stride = length > MAX_STREAM_POINTS ? Math.ceil(length / MAX_STREAM_POINTS) : 1;
 
   return {
-    chartMethod: GAP_PRESERVING_CHART,
     latlng: simplifyLatLng(raw.latlng),
     timeSec: decimate(raw.time, MAX_STREAM_POINTS, stride),
     heartrate: decimate(raw.heartrate, MAX_STREAM_POINTS, stride),
-    cadence: decimate(raw.cadence, MAX_STREAM_POINTS, stride),
+    cadence: normalizeCadenceStream(decimate(raw.cadence, MAX_STREAM_POINTS, stride)),
     power: decimate(raw.power, MAX_STREAM_POINTS, stride),
     velocity: decimate(raw.velocity_smooth, MAX_STREAM_POINTS, stride),
     altitude: decimate(raw.altitude, MAX_STREAM_POINTS, stride),
@@ -134,97 +130,69 @@ export function normalizeStreams(raw: RawStreams): ActivityStreams {
   };
 }
 
-export function decouplingEvidence(streams: ActivityStreams) {
-  const { timeSec: t, altitude } = streams;
-  const hr = completeSamples(streams.heartrate), d = completeSamples(streams.distanceM);
-  const method = 'speed-per-bpm-halves-v3';
-  const coverage = { samples: t?.length ?? 0, durationSec: 0, terrainWindows: 0, assessedTerrainWindows: 0 };
-  const missing = (reason: string, status: 'invalid' | 'unavailable' = 'unavailable') => ({
-    value: null,
-    status,
-    reason,
-    method,
-    coverage,
-    firstHalf: null,
-    secondHalf: null,
-  });
-  if (t?.length && streams.chartMethod !== GAP_PRESERVING_CHART) return missing('chart_gap_handling_unverified');
-  if (!t || !hr || !d) return missing('time_hr_or_distance_missing');
-  if (t.length < 20 || hr.length !== t.length || d.length !== t.length)
-    return missing('insufficient_aligned_samples');
-  const end = t.length - 1;
-  coverage.durationSec = t[end] - t[0];
-  if (coverage.durationSec < 1200) return missing('under_20_minutes');
-  if (classifyWorkout(streams.laps ?? []).classification !== 'unclassified')
-    return missing('repeated_work_and_recovery_laps');
-  if (!altitude || altitude.length !== t.length) return missing('terrain_unavailable');
-  const midpoint = t[0] + coverage.durationSec / 2;
-  const halves = [
-    { sec: 0, metres: 0, beats: 0 },
-    { sec: 0, metres: 0, beats: 0 },
-  ];
-  let windowStart = 0;
-  let steepWindows = 0;
-  const speeds: number[] = [];
-  for (let i = 1; i <= end; i++) {
-    const dt = t[i] - t[i - 1];
-    const metres = d[i] - d[i - 1];
-    if (
-      !Number.isFinite(dt) ||
-      dt <= 0 ||
-      !Number.isFinite(metres) ||
-      metres < 0 ||
-      ![hr[i - 1], hr[i]].every((v) => Number.isFinite(v) && v >= 40 && v <= 240)
-    ) {
-      return missing('invalid_time_distance_hr_or_elevation', 'invalid');
-    }
-    if (dt > 30) return missing('time_gap_over_30_seconds');
-    if (t[i] - t[windowStart] >= 60) {
-      const distance = d[i] - d[windowStart];
-      const speed = distance / (t[i] - t[windowStart]);
-      if (speed < 1) return missing('pause_or_walking');
-      coverage.terrainWindows++;
-      const firstHeight = altitude[windowStart], lastHeight = altitude[i];
-      if (measured(firstHeight) && measured(lastHeight) && altitude.slice(windowStart,i+1).filter(measured).length >= 0.9*(i-windowStart+1)) {
-        coverage.assessedTerrainWindows++;
-        if (Math.abs(lastHeight - firstHeight) / distance > 0.06) steepWindows++;
-      }
-      speeds.push(speed);
-      windowStart = i;
-    }
-    const before = Math.max(0, Math.min(dt, midpoint - t[i - 1]));
-    for (const [j, sec] of [before, dt - before].entries()) {
-      if (!sec) continue;
-      const half = halves[j];
-      half.sec += sec;
-      half.metres += (metres * sec) / dt;
-      half.beats += hr[i - 1] * sec;
-    }
+function normalizeCadenceStream(values?: number[]): number[] | undefined {
+  if (!values) {
+    return undefined;
   }
-  if (coverage.assessedTerrainWindows < coverage.terrainWindows * 0.9) return missing('insufficient_elevation_coverage');
-  if (steepWindows > coverage.assessedTerrainWindows * 0.1) return missing('variable_terrain');
-  const mean = speeds.reduce((a, b) => a + b, 0) / speeds.length;
-  const sd = Math.sqrt(speeds.reduce((sum, v) => sum + (v - mean) ** 2, 0) / speeds.length);
-  if (sd / mean > 0.15 || speeds.some((v) => Math.abs(v / mean - 1) > 0.4)) return missing('variable_pace');
-  const [firstHalf, secondHalf] = halves.map((half) => ({
-    durationSec: half.sec,
-    distanceM: half.metres,
-    averageHeartRate: half.beats / half.sec,
-    speedMps: half.metres / half.sec,
-    speedPerBpm: half.metres / half.beats,
-  }));
-  if (Math.abs(firstHalf.speedMps / secondHalf.speedMps - 1) > 0.15) return missing('half_speeds_differ');
-  return {
-    value: Number((100 * (1 - secondHalf.speedPerBpm / firstHalf.speedPerBpm)).toFixed(1)),
-    status: 'derived' as const,
-    reason: null,
-    method,
-    coverage,
-    firstHalf,
-    secondHalf,
-  };
+  // Some providers store run cadence per leg. Double to full strides/min.
+  return values.map((value) => (value > 0 && value < 130 ? value * 2 : value));
 }
 
+/**
+ * True HR-pace decoupling (%): the drop in aerobic efficiency (speed per bpm)
+ * from the first half to the second half. Positive = cardiac drift. Requires
+ * time, heart-rate, and distance streams and at least 20 minutes of running.
+ */
 export function computeDecoupling(streams: ActivityStreams): number | undefined {
-  return decouplingEvidence(streams).value ?? undefined;
+  const time = streams.timeSec;
+  const hr = streams.heartrate;
+  const dist = streams.distanceM;
+  if (!time || !hr || !dist) {
+    return undefined;
+  }
+  const n = Math.min(time.length, hr.length, dist.length);
+  if (n < 20) {
+    return undefined;
+  }
+  const totalTime = time[n - 1] - time[0];
+  if (totalTime < 20 * 60) {
+    return undefined;
+  }
+
+  const midTime = time[0] + totalTime / 2;
+  let mid = 1;
+  while (mid < n - 1 && time[mid] < midTime) {
+    mid += 1;
+  }
+
+  const firstTime = time[mid] - time[0];
+  const secondTime = time[n - 1] - time[mid];
+  const firstDist = dist[mid] - dist[0];
+  const secondDist = dist[n - 1] - dist[mid];
+  const firstHr = average(hr, 0, mid);
+  const secondHr = average(hr, mid, n);
+
+  if (firstTime <= 0 || secondTime <= 0 || firstDist <= 0 || secondDist <= 0 || firstHr <= 0 || secondHr <= 0) {
+    return undefined;
+  }
+
+  const efFirst = firstDist / firstTime / firstHr;
+  const efSecond = secondDist / secondTime / secondHr;
+  if (efFirst <= 0) {
+    return undefined;
+  }
+
+  return Number((((efFirst - efSecond) / efFirst) * 100).toFixed(1));
+}
+
+function average(values: number[], start: number, end: number): number {
+  let total = 0;
+  let count = 0;
+  for (let i = start; i < end; i += 1) {
+    if (Number.isFinite(values[i])) {
+      total += values[i];
+      count += 1;
+    }
+  }
+  return count > 0 ? total / count : 0;
 }

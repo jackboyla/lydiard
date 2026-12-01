@@ -1,10 +1,7 @@
-import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import polyline from '@mapbox/polyline';
-import { recordedPowerPeaks } from '../src/analysis/recordedPower';
 import { normalizeStreams, simplifyLatLng } from '../worker/streams';
-import type { ActivityLap, ActivityStreams, SourceActivitySummary } from '../src/types';
+import type { ActivityLap, ActivityStreams, ActivitySummary } from '../src/types';
+import { deriveStoredWeeklyFeatures, type ImportedActivity } from '../src/data/deriveWeekly';
 import { sqliteJson } from './lib/sqlite';
 
 interface GarminActivityRow {
@@ -29,6 +26,7 @@ interface GarminActivityRow {
   elevation_gain: number | null;
   avg_running_cadence: number | null;
   running_avg_power: number | null;
+  stream_avg_power: number | null;
   path_json: string | null;
   point_count: number | null;
 }
@@ -38,13 +36,13 @@ interface MetricRow {
   position_lat: number | null;
   position_long: number | null;
   heart_rate: number | null;
+  cadence: number | null;
   enhanced_speed: number | null;
   speed: number | null;
   enhanced_altitude: number | null;
   altitude: number | null;
   distance_m: number | null;
   power: number | null;
-  developer_power: number | null;
 }
 
 interface LapMetricRow {
@@ -52,9 +50,6 @@ interface LapMetricRow {
   distance_m: number | null;
   duration_sec: number | null;
   elapsed_sec: number | null;
-  moving_sec: number | null;
-  min_hr: number | null;
-  min_power: number | null;
   average_hr: number | null;
   max_hr: number | null;
   average_power: number | null;
@@ -63,18 +58,17 @@ interface LapMetricRow {
 }
 
 interface IngestActivity {
-  summary: SourceActivitySummary;
+  summary: ActivitySummary;
   streams?: ActivityStreams;
 }
 
 const dbPath = process.env.GARMIN_DB_PATH ?? 'garmin_data.db';
 const baseUrl = (process.env.LYDIARD_BASE_URL ?? '').replace(/\/$/, '');
 if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. https://lydiard.<subdomain>.workers.dev');
-const ingestKey = process.env.LYDIARD_INGEST_KEY;
+const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
 const dryRun = process.argv.includes('--dry-run');
 const allowEmpty = process.argv.includes('--allow-empty');
-const archiveOnly = process.argv.includes('--archive-only');
-const replace = false;
+const replace = !process.argv.includes('--no-replace');
 const quiet = process.argv.includes('--quiet');
 const batchSize = positiveInteger(readArg('--batch-size') ?? process.env.GARMIN_IMPORT_BATCH_SIZE) ?? 1;
 const offset = nonNegativeInteger(readArg('--offset') ?? process.env.GARMIN_IMPORT_OFFSET) ?? 0;
@@ -87,7 +81,7 @@ const includeTypes = (process.env.GARMIN_IMPORT_ACTIVITY_TYPES ?? 'running')
   .filter(Boolean);
 
 if (!ingestKey && !dryRun) {
-  throw new Error('Set LYDIARD_INGEST_KEY, or run with --dry-run.');
+  throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY, or run with --dry-run.');
 }
 
 const rows = await sqliteJson<GarminActivityRow>(
@@ -115,12 +109,14 @@ const rows = await sqliteJson<GarminActivityRow>(
     r.elevation_gain AS elevation_gain,
     r.avg_running_cadence,
     r.avg_power AS running_avg_power,
+    NULL AS stream_avg_power,
     p.path_json,
     p.point_count
   FROM activity a
   LEFT JOIN running_agg_metrics r ON r.activity_id = a.activity_id
   LEFT JOIN activity_path p ON p.activity_id = a.activity_id
-  WHERE a.start_ts IS NOT NULL
+  WHERE a.distance > 0
+    AND COALESCE(a.moving_duration, a.duration, a.elapsed_duration) > 0
     ${importFrom ? `AND a.start_ts >= '${importFrom}'` : ''}
     ${importTo ? `AND a.start_ts < '${importTo}'` : ''}
   ORDER BY a.start_ts ASC
@@ -165,39 +161,20 @@ const stats = {
   batches: 0,
   upserted: 0,
   streamsSaved: 0,
+  weekCount: undefined as number | null | undefined,
 };
-
-const sourceDir = process.env.GARMIN_SOURCE_DIR ?? 'garmin_files/storage';
-const sourceFiles = new Map<string, string[]>();
-for (const name of await readdir(sourceDir).catch((error: NodeJS.ErrnoException) => {
-  if (error.code === 'ENOENT') return [];
-  throw error;
-})) {
-  const match = /_ACTIVITY_(\d+)_.*\.fit$/i.exec(name);
-  if (match) sourceFiles.set(match[1], [...(sourceFiles.get(match[1]) ?? []), name]);
-}
-
-if (archiveOnly) {
-  for (const [index, row] of candidates.entries()) {
-    await archiveSources(row.activity_id);
-    if (!quiet) console.log(`source ${index + 1}/${candidates.length} garmin-${row.activity_id}`);
-  }
-  console.log(JSON.stringify({ archiveOnly, dryRun, activities: candidates.length }));
-  process.exit(0);
-}
 
 let batch: IngestActivity[] = [];
 let sentAnyBatch = false;
 for (const [index, row] of candidates.entries()) {
-  await archiveSources(row.activity_id);
-  let streams = await loadStreams(row.activity_id,row.start_ts);
+  let streams = await loadStreams(row.activity_id);
   const laps = await loadLaps(row.activity_id);
   if (laps.length > 0) {
     streams = { ...streams, laps };
   }
   const activity = toIngestActivity(row, streams);
   recordActivityStats(activity);
-  if (!dryRun) batch.push(activity);
+  batch.push(activity);
   if (!quiet) {
     console.log(`prepared garmin-${row.activity_id} ${row.activity_type_key} ${localDate(row.start_ts, row.timezone_offset_hours)}`);
   }
@@ -215,7 +192,7 @@ for (const [index, row] of candidates.entries()) {
 }
 
 if (sentAnyBatch) {
-  await ingestRequest('finish','/api/ingest/finish',{});
+  stats.weekCount = await refreshWeeklyFeatures();
 }
 
 if (dryRun) {
@@ -263,6 +240,7 @@ if (dryRun) {
         withStreams: stats.withStreams,
         upserted: stats.upserted,
         streamsSaved: stats.streamsSaved,
+        weekCount: stats.weekCount,
         first: stats.first,
         last: stats.last,
       },
@@ -278,6 +256,11 @@ interface BatchResponse {
   streamsSaved: number;
 }
 
+interface WeeklyInputPage {
+  activities: Array<Omit<ImportedActivity, 'date'> & { date: string }>;
+  next: { afterDate: string; afterId: string } | null;
+}
+
 async function postBatch(
   activities: IngestActivity[],
   opts: { batchNumber: number; replace: boolean },
@@ -291,18 +274,39 @@ async function postBatch(
   return parsed;
 }
 
+// Deriving weeks from the full history exceeds the free Worker CPU limit, so
+// the importer does it here and the Worker only stores the result.
+async function refreshWeeklyFeatures(): Promise<number | null> {
+  const inputs: ImportedActivity[] = [];
+  let query = '';
+  for (let page = 1; ; page += 1) {
+    const response = await ingestRequest<WeeklyInputPage>(
+      `weekly inputs page ${page}`,
+      `/api/ingest/weekly-feature-inputs${query}`,
+    );
+    inputs.push(...response.activities.map((row) => ({ ...row, date: new Date(row.date) })));
+    if (!response.next) break;
+    query = `?${new URLSearchParams(response.next)}`;
+  }
+  const weeks = deriveStoredWeeklyFeatures(inputs);
+  const result = await ingestRequest<{ weekCount: number | null }>('weekly features', '/api/ingest/weekly-features', {
+    source: 'garmin-health-data',
+    weeks,
+  });
+  console.log(`refreshed weekly features from ${inputs.length} activities: ${result.weekCount ?? 'kept stored'} weeks`);
+  return result.weekCount;
+}
+
+/** GET when body is omitted, otherwise POST JSON; retries auth races, rate limits, and server errors. */
 async function ingestRequest<T>(label: string, path: string, body?: unknown): Promise<T> {
-  return sendIngest<T>(label, path, {
+  const init: RequestInit = {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       Authorization: `Bearer ${ingestKey}`,
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-async function sendIngest<T>(label: string, path: string, init: RequestInit): Promise<T> {
+  };
   const maxAttempts = 5;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response: Response;
@@ -320,12 +324,12 @@ async function sendIngest<T>(label: string, path: string, init: RequestInit): Pr
     if (response.ok) {
       return JSON.parse(text) as T;
     }
-    if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
-      console.warn(`Ingest ${label} attempt ${attempt} failed: HTTP ${response.status}`);
+    if ((response.status === 401 || response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+      console.warn(`Ingest ${label} attempt ${attempt} failed: ${response.status} ${text}`);
       await sleep(backoffMs(attempt));
       continue;
     }
-    throw new Error(`Ingest ${label} failed: HTTP ${response.status}`);
+    throw new Error(`Ingest ${label} failed: ${response.status} ${text}`);
   }
   throw new Error(`Ingest ${label} failed unexpectedly.`);
 }
@@ -339,46 +343,7 @@ function recordActivityStats(activity: IngestActivity): void {
   stats.last = activity.summary.startDateLocal;
 }
 
-async function archiveSources(activityId: number) {
-  const id = `garmin-${activityId}`;
-  const upload = async (kind: string, bytes: Uint8Array<ArrayBuffer> | string) => {
-    if (dryRun) return;
-    await sendIngest(`source ${kind}`, `/api/ingest/activities/${id}/sources/${kind}`, {
-      method: 'PUT', headers: { Authorization: `Bearer ${ingestKey}`, 'X-Content-SHA256':createHash('sha256').update(bytes).digest('hex') }, body: bytes,
-    });
-  };
-  for (const file of sourceFiles.get(String(activityId)) ?? []) {
-    await upload('fit', new Uint8Array(await readFile(join(sourceDir, file))));
-  }
-  const [summary] = await sqliteJson<{start_ts:string}>(dbPath, `SELECT * FROM activity WHERE activity_id=${activityId}`);
-  const [runningSummary] = await sqliteJson(dbPath, `SELECT * FROM running_agg_metrics WHERE activity_id=${activityId}`);
-  const laps = await sqliteJson(dbPath, `SELECT lap_idx,name,value,units FROM activity_lap_metric WHERE activity_id=${activityId} ORDER BY lap_idx,name`);
-  const rows = await sqliteJson<{timestamp:string;name:string;units:string|null;value:number|null}>(
-    dbPath, `SELECT timestamp,name,units,value FROM activity_ts_metric WHERE activity_id=${activityId} ORDER BY timestamp,name,units`,
-  );
-  const channels: Array<{name:string;units:string|null}> = [];
-  const indices = new Map<string, number>();
-  const samples = rows.map(row => {
-    const key = JSON.stringify([row.name, row.units]);
-    let index = indices.get(key);
-    if (index === undefined) {
-      index = channels.length;
-      indices.set(key,index);
-      channels.push({name: row.name, units: row.units});
-    }
-    return JSON.stringify([row.timestamp,index,row.value]);
-  });
-  const powerChannel = channels.find(ch=>ch.name === 'Power' && ch.units === 'Watts')
-    ?? channels.find(ch=>ch.name === 'power' && ch.units === 'watts') ?? null;
-  const start = timestampMs(summary.start_ts);
-  const powerSamples = powerChannel ? rows.filter(row=>row.name === powerChannel.name && row.units === powerChannel.units)
-    .map(row=>({timeSec:(timestampMs(row.timestamp)-start)/1000, watts:row.value})) : [];
-  const powerDuration = {method:'original-1hz-v1',channel:powerChannel,peaks:recordedPowerPeaks(id,powerSamples)};
-  const header = JSON.stringify({version:1,activityId:id,summary,runningSummary,laps,channels,powerDuration});
-  await upload('garmin-metrics', [header, ...samples].join('\n') + '\n');
-}
-
-async function loadStreams(activityId: number, startTimestamp: string): Promise<ActivityStreams | undefined> {
+async function loadStreams(activityId: number): Promise<ActivityStreams | undefined> {
   const metrics = await sqliteJson<MetricRow>(
     dbPath,
     `
@@ -387,13 +352,13 @@ async function loadStreams(activityId: number, startTimestamp: string): Promise<
       MAX(CASE WHEN name = 'position_lat' THEN value END) AS position_lat,
       MAX(CASE WHEN name = 'position_long' THEN value END) AS position_long,
       MAX(CASE WHEN name = 'heart_rate' THEN value END) AS heart_rate,
+      MAX(CASE WHEN lower(name) = 'cadence' THEN value END) AS cadence,
       MAX(CASE WHEN name = 'enhanced_speed' THEN value END) AS enhanced_speed,
       MAX(CASE WHEN name = 'speed' THEN value END) AS speed,
       MAX(CASE WHEN name = 'enhanced_altitude' THEN value END) AS enhanced_altitude,
       MAX(CASE WHEN name = 'altitude' THEN value END) AS altitude,
       MAX(CASE WHEN name = 'distance' THEN value END) AS distance_m,
-      MAX(CASE WHEN name = 'power' AND units = 'watts' THEN value END) AS power,
-      MAX(CASE WHEN name = 'Power' AND units = 'Watts' THEN value END) AS developer_power
+      MAX(CASE WHEN lower(name) = 'power' THEN value END) AS power
     FROM activity_ts_metric
     WHERE activity_id = ${activityId}
     GROUP BY timestamp
@@ -406,7 +371,7 @@ async function loadStreams(activityId: number, startTimestamp: string): Promise<
     return undefined;
   }
 
-  const startMs = timestampMs(startTimestamp);
+  const startMs = timestampMs(metrics[0].timestamp);
   const time = metrics.map((row) => (timestampMs(row.timestamp) - startMs) / 1000);
   const latlng = metrics
     .map((row) => {
@@ -416,20 +381,15 @@ async function loadStreams(activityId: number, startTimestamp: string): Promise<
     })
     .filter((point): point is [number, number] => Boolean(point));
 
-  // The recorder and developer may both report power. Keep one channel for the entire timeline.
-  const nativePower = metrics.map(row=>finiteNumber(row.power));
-  const developerPower = metrics.map(row=>finiteNumber(row.developer_power));
-  const power = nativePower.filter(v=>v !== undefined).length >= developerPower.filter(v=>v !== undefined).length
-    ? nativePower : developerPower;
-
   return normalizeStreams({
     time,
     latlng,
-    heartrate: observedSeries(metrics.map((row) => usefulHr(row.heart_rate))),
-    velocity_smooth: observedSeries(metrics.map((row) => finiteNumber(row.enhanced_speed ?? row.speed))),
-    altitude: observedSeries(metrics.map((row) => finiteNumber(row.enhanced_altitude ?? row.altitude))),
-    distance: observedSeries(metrics.map((row) => finiteNumber(row.distance_m))),
-    power: observedSeries(power),
+    heartrate: filledSeries(metrics.map((row) => usefulHr(row.heart_rate))),
+    cadence: filledSeries(metrics.map((row) => finiteNumber(row.cadence))),
+    velocity_smooth: filledSeries(metrics.map((row) => finiteNumber(row.enhanced_speed ?? row.speed))),
+    altitude: filledSeries(metrics.map((row) => finiteNumber(row.enhanced_altitude ?? row.altitude))),
+    distance: filledSeries(metrics.map((row) => finiteNumber(row.distance_m))),
+    power: filledSeries(metrics.map((row) => positiveNumber(row.power))),
   });
 }
 
@@ -442,9 +402,6 @@ async function loadLaps(activityId: number): Promise<ActivityLap[]> {
       MAX(CASE WHEN name = 'total_distance' THEN value END) AS distance_m,
       MAX(CASE WHEN name = 'total_timer_time' THEN value END) AS duration_sec,
       MAX(CASE WHEN name = 'total_elapsed_time' THEN value END) AS elapsed_sec,
-      MAX(CASE WHEN name = 'total_moving_time' THEN value END) AS moving_sec,
-      MAX(CASE WHEN name = 'min_heart_rate' THEN value END) AS min_hr,
-      MAX(CASE WHEN name = 'min_power' THEN value END) AS min_power,
       MAX(CASE WHEN name = 'avg_heart_rate' THEN value END) AS average_hr,
       MAX(CASE WHEN name = 'max_heart_rate' THEN value END) AS max_hr,
       COALESCE(
@@ -471,9 +428,6 @@ async function loadLaps(activityId: number): Promise<ActivityLap[]> {
       distanceM,
       durationSec,
       elapsedSec: positiveNumber(row.elapsed_sec),
-      movingSec: row.moving_sec !== null && row.moving_sec >= 0 ? row.moving_sec : undefined,
-      minPower: row.min_power !== null && row.min_power >= 0 ? row.min_power : undefined,
-      minHeartRate: usefulHr(row.min_hr),
       averageHeartRate: usefulHr(row.average_hr),
       maxHeartRate: usefulHr(row.max_hr),
       averagePower: positiveNumber(row.average_power),
@@ -486,26 +440,30 @@ async function loadLaps(activityId: number): Promise<ActivityLap[]> {
 function toIngestActivity(row: GarminActivityRow, streams?: ActivityStreams): IngestActivity {
   const path = parsePath(row.path_json);
   const summaryPath = simplifyLatLng(path.length > 1 ? path : streams?.latlng, 0.00003, 800);
-  const movingTimeSec = finiteNumber(row.moving_duration) ?? null;
-  const elapsedTimeSec = finiteNumber(row.elapsed_duration) ?? null;
-  const distanceKm = row.distance === null ? null : row.distance / 1000;
+  const streamPowerAverage = average(streams?.power?.filter((value) => value > 0) ?? []);
+  const averageWatts = positiveNumber(row.stream_avg_power) ?? positiveNumber(row.running_avg_power) ?? streamPowerAverage;
+  const movingTimeSec = Math.round(row.moving_duration ?? row.duration ?? 0);
+  const elapsedTimeSec = Math.round(row.elapsed_duration ?? row.duration ?? movingTimeSec);
+  const distanceKm = (row.distance ?? last(streams?.distanceM) ?? 0) / 1000;
 
-  const summary: IngestActivity['summary'] = {
+  const summary: ActivitySummary = {
     id: `garmin-${row.activity_id}`,
     name: row.activity_name ?? 'Garmin run',
     sportType: row.activity_type_key,
     startDate: utcIso(row.start_ts),
     startDateLocal: localDate(row.start_ts, row.timezone_offset_hours),
-    distanceKm,
+    distanceKm: Number(distanceKm.toFixed(3)),
     movingTimeSec,
     elapsedTimeSec,
-    averageHeartRate: usefulHr(row.average_hr),
-    maxHeartRate: usefulHr(row.max_hr),
-    averageCadenceSpm: positiveNumber(row.avg_running_cadence),
-    elevationGainM: row.elevation_gain,
+    averageHeartRate: usefulHr(row.average_hr) ?? average(streams?.heartrate),
+    maxHeartRate: usefulHr(row.max_hr) ?? max(streams?.heartrate),
+    averageCadenceSpm: positiveNumber(row.avg_running_cadence) ?? average(streams?.cadence),
+    elevationGainM: row.elevation_gain ?? 0,
     relativeEffort: positiveNumber(row.activity_training_load),
-    averageWatts: finiteNumber(row.running_avg_power),
-    averageSpeed: finiteNumber(row.average_speed),
+    averageWatts,
+    averageSpeed:
+      finiteNumber(row.average_speed) ??
+      (distanceKm > 0 && movingTimeSec > 0 ? (distanceKm * 1000) / movingTimeSec : undefined),
     startLat: finiteNumber(row.start_latitude) ?? summaryPath?.[0]?.[0],
     startLng: finiteNumber(row.start_longitude) ?? summaryPath?.[0]?.[1],
     endLat: finiteNumber(row.end_latitude) ?? summaryPath?.[summaryPath.length - 1]?.[0],
@@ -518,7 +476,7 @@ function toIngestActivity(row: GarminActivityRow, streams?: ActivityStreams): In
 }
 
 function isIncludedType(row: GarminActivityRow): boolean {
-  const text = row.activity_type_key.toLowerCase();
+  const text = `${row.activity_type_key} ${row.activity_name ?? ''}`.toLowerCase();
   return includeTypes.some((type) => text.includes(type));
 }
 
@@ -554,8 +512,29 @@ function coordinate(value: number | null): number | undefined {
   return Math.abs(n) <= 180 ? n : (n * 180) / 2147483648;
 }
 
-function observedSeries(values: Array<number | undefined>) {
-  return values.some(value => value !== undefined) ? values.map(value => value ?? null) : undefined;
+function filledSeries(values: Array<number | undefined>): number[] | undefined {
+  if (values.filter((value) => value !== undefined).length < Math.max(2, values.length * 0.4)) {
+    return undefined;
+  }
+
+  const next: Array<number | undefined> = new Array(values.length);
+  let upcoming: number | undefined;
+  for (let index = values.length - 1; index >= 0; index -= 1) {
+    if (values[index] !== undefined) {
+      upcoming = values[index];
+    }
+    next[index] = upcoming;
+  }
+
+  let previous = next[0] ?? 0;
+  return values.map((value, index) => {
+    if (value !== undefined) {
+      previous = value;
+      return value;
+    }
+    previous = next[index] ?? previous;
+    return previous;
+  });
 }
 
 function utcIso(value: string): string {
@@ -622,5 +601,17 @@ function positiveNumber(value: unknown): number | undefined {
 
 function usefulHr(value: unknown): number | undefined {
   const n = finiteNumber(value);
-  return n !== undefined && n > 0 && n < 255 ? n : undefined;
+  return n !== undefined && n >= 80 && n <= 220 ? n : undefined;
+}
+
+function average(values: number[] | undefined): number | undefined {
+  return values?.length ? values.reduce((total, value) => total + value, 0) / values.length : undefined;
+}
+
+function max(values: number[] | undefined): number | undefined {
+  return values?.length ? Math.max(...values) : undefined;
+}
+
+function last(values: number[] | undefined): number | undefined {
+  return values?.length ? values[values.length - 1] : undefined;
 }

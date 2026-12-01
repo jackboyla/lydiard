@@ -265,25 +265,42 @@ async function fetchStravaActivities(accessToken: string): Promise<StravaActivit
 function mapStravaActivity(activity: StravaActivity): ImportedActivity | null {
   const start = activity.start_date_local ?? activity.start_date;
   const date = start ? new Date(start) : null;
-  const distanceKm = activity.distance == null ? null : activity.distance / 1000;
-  const movingTimeSec = activity.moving_time ?? null;
+  const distanceKm = (activity.distance ?? 0) / 1000;
+  const movingTimeSec = activity.moving_time ?? 0;
 
-  if (!date || Number.isNaN(date.getTime())) {
+  if (!date || Number.isNaN(date.getTime()) || distanceKm < 0.8 || movingTimeSec < 240) {
     return null;
   }
 
   return {
     id: String(activity.id),
     name: activity.name ?? 'Strava activity',
-    type: activity.sport_type ?? activity.type ?? 'Unknown',
+    type: activity.sport_type ?? activity.type ?? 'Run',
     date,
     distanceKm,
     movingTimeSec,
-    elapsedTimeSec: activity.elapsed_time ?? null,
+    elapsedTimeSec: activity.elapsed_time ?? movingTimeSec,
     averageHeartRate: activity.average_heartrate,
-    elevationGainM: activity.total_elevation_gain ?? null,
+    averageCadenceSpm: normalizeStravaRunCadence(activity.average_cadence),
+    elevationGainM: activity.total_elevation_gain ?? 0,
     relativeEffort: activity.relative_effort ?? activity.suffer_score,
   };
+}
+
+function normalizeStravaRunCadence(value?: number): number | undefined {
+  if (!value || !Number.isFinite(value)) {
+    return undefined;
+  }
+
+  if (value >= 60 && value < 120) {
+    return value * 2;
+  }
+
+  if (value >= 120 && value <= 240) {
+    return value;
+  }
+
+  return undefined;
 }
 
 async function readToken(): Promise<StravaToken | null> {

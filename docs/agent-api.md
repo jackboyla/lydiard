@@ -1,35 +1,134 @@
-# Running evidence API
+# Agent API — query your training from ChatGPT (or any agent)
 
-Import the worker’s public `/openapi.json` into an agent client. Configure HTTP Bearer authentication with the read-only `AGENT_API_KEY`. Each deployment serves its owner's training history. Keep credentials in the client’s secret store. The owner dashboard can read the same endpoints using its existing authenticated header.
+Lydiard's Cloudflare Worker serves both the phone-accessible web app and a small,
+**API-key-secured** REST surface designed for AI agents. It reads the same D1 store the map,
+training log, and dashboard use, so an agent can analyze any time period, discuss a plan, and publish
+an agreed 1–12 week training plan into the same Plan section used by the web app.
 
-## Reconstruct a training period
+- **Base URL:** `https://lydiard.<your-subdomain>.workers.dev`
+- **Auth:** every `/api/agent/*` call needs `Authorization: Bearer <AGENT_API_KEY>`
+- **OpenAPI:** `GET /openapi.json` (no auth) — import this as a ChatGPT Custom GPT **Action**
 
-Start with `GET /api/agent/forensic-dataset?from=2026-10-01&to=2026-12-01`. It returns counts, links and an observation time. For each collection, follow the returned cursor with the same filters until it is null. A filtered page can be empty and still have a next cursor. Dates are inclusive. Activities use UTC starts, check-ins use the entered calendar date, and recovery uses source wake dates. Weekly navigation uses local Monday dates. The manifest counts share a database transaction. Concurrent edits or imports can change later pages. For a fixed analysis, retain downloaded pages, activity IDs, source hashes and the retrieval time.
+## Endpoints
 
-| Read operation | What it provides |
+| Method + path | Purpose |
 | --- | --- |
-| `getWeeks`, `getActivities` | Weekly totals and run IDs, or dated source summaries. Activity filters include sport type, distance, duration, mean HR/watts, aligned sensor channel, user-declared `intent` and inferred lap structure. |
-| `getActivityDetail`, `getWorkoutAnalysis` | Recorded lap boundaries, notes, linked plans, source versions, inferred roles, pace changes, hill evidence, and decoupling eligibility. |
-| `getActivityStreams`, `downloadOriginalActivitySource` | Windowed samples or the authenticated source object when archived. |
-| `getComparableRuns` | Five-minute steady segments, with run IDs, position, speed, HR and power. Specify at least one HR or power bound. |
-| `getDailyRecovery`, `getRecoverySourceVersions` | Day/source readings with quality flags and prior-day baselines, plus original payload versions. |
-| `getDailyCheckins`, `getActivityFeedback`, `getFatigueEpisodes` | Dated reports, post-run feedback and athlete annotations. Join check-ins to each run by local calendar day to inspect the following mornings. |
-| `getGymSessions` | Gym sessions with every recorded set, load, rep and note. |
-| `getPerformanceHistory`, `getGoldenZone`, `getCriticalPowerHistory` | Confirmed results, the pinned Bakken reference and pace bands, and historical device or user CP records. |
-| `getRecordedPowerPeaks` | Highest observed average watts over each supported continuous duration, with the original archive hash and window in the activity. An archive without an index requires reimport. |
-| `getDataQuality` | Stream and lap coverage by activity, last sync error and feed outcomes. Review recovery-specific flags on the recovery records. |
-| `getGoals`, `getPlanDays`, `getPlannedSessions`, `getArchivedDecisions` | Historical goals, plans and decisions, including source, date and prior model outputs where stored. |
+| `GET /api/agent/plan-context?from&to` | **Start here.** One bundle: latest-week risk, acute/chronic load status, a weekly trend, and planning instructions. |
+| `GET /api/agent/coach-context?asOf&weekStart&lookbackDays&horizonWeeks` | **Authoritative coach state.** Goals/constraints, physiology and confidence, current/future sessions, recent training responses, and pending adaptations. `horizonWeeks` supports 1–12. |
+| `GET /api/agent/expert-wisdom?source=all` | Read the version-controlled Scullion and Magness principle files. `source` may be `all`, `scullion`, or `magness`. |
+| `GET /api/agent/planned-sessions?from&to` | Read full execution detail for one existing plan week. The inclusive range is capped at seven dates to stay within GPT Action response limits. |
+| `GET /api/agent/risk?asOf` | Full fatigue analysis (risk score, severity, 6 indicators) for the latest week or the week at `asOf`. |
+| `GET /api/agent/weeks?from&to` | Weekly training features for a date range. |
+| `GET /api/agent/activities?from&to` | Per-activity metrics for a date range (no route geometry). |
+| `GET /api/agent/activities/{id}` | One run plus compact source-device laps for detailed session/rep review. |
+| `POST /api/agent/plans` | Publish a conversationally agreed, fully structured 1–12 week plan. This is explicitly consequential and writes accepted sessions into Plan. |
+| `POST /api/agent/sync` | Legacy Strava sync trigger. Scheduled Garmin updates run from GitHub Actions. |
 
-For a spreadsheet export, request `getActivities` with `format=csv`. The response header `X-Next-Cursor` identifies the next page. In CSV, the channel and warning columns use `|` between values. Original source downloads accept a single `Range: bytes=start-end` header for chunked downloads.
+`from` / `to` / `asOf` accept `YYYY-MM-DD`. Ranges are inclusive.
 
-## Samples, gaps and comparison controls
+## Use it in a Custom GPT
 
-Garmin display HR preserves positive readings below the FIT invalid-byte value of 255. Each analysis applies its own eligibility checks. Display streams use elapsed seconds. A null `chartMethod` identifies an older or unverified stream that may have filled sensor gaps. Such charts can be viewed but do not contribute to steady-segment comparisons, hill metrics or decoupling. A private source archive may still hold the original observations. Display channel names are `heartrate`, `power`, `velocity`, `cadence`, `altitude` and `distanceM`. A request such as `GET /api/agent/activities/{id}/streams?channels=power,heartrate&startSec=600&endSec=900` returns aligned samples, elapsed time deltas, units and a cursor. Null means missing or misaligned. Display decimation loses short peaks. Legacy GPS polylines have their own sampling and cannot supply timestamped locations.
+**Option A — Custom GPT Action (most native).** In a Custom GPT → *Actions* → *Import from URL*,
+paste `https://lydiard.<your-subdomain>.workers.dev/openapi.json`. Set Authentication to
+*API Key → Bearer* and paste your `AGENT_API_KEY`. Re-import the schema after deploying endpoint
+changes. The publish operation is marked consequential, so ChatGPT asks for confirmation before it
+writes.
 
-Use `resolution=raw` for timestamped Garmin archive values in original units. The response names available source channels. Send the source `sha256` with later pages to keep reading the same version. Exact location channels need explicit selection. Original FIT, Garmin NDJSON and Strava stream archives, when available, can also be downloaded by hash under `/api/agent/activities/{id}/sources/{hash}`. Older runs may have only a display stream, lap summaries or a FIT file. The API reports when the aligned raw archive is unavailable.
+Add instructions along these lines to the GPT:
 
-Comparison windows require steady movement and exclude detected repetition sessions. Apply mean HR or power bounds, a maximum absolute grade and elapsed position as needed. Read each returned segment’s coverage and the method limitations. Route, weather, footwear, unspecified device changes and recovery intent can all affect comparisons. Workout analysis exposes recorded lap measurements even when it cannot classify the session. A stored historical decoupling value and a current eligibility-checked calculation can differ. Use their respective method labels.
+> For planning, first call `getExpertWisdom` and `getCoachContext`, setting `horizonWeeks` to the
+> number of weeks I requested. Ground recommendations in my saved goal and constraints, current
+> physiology/confidence, recent weeks, recent run responses, feedback, and existing future plan.
+> Apply Scullion and Magness as principles rather than copying elite or context-specific examples.
+> Discuss the proposal with me and revise it conversationally. Do not call `publishTrainingPlan`
+> until I explicitly agree to save the plan. Every run must have a date, duration, optional distance
+> and evidence-supported targets, ordered warm-up/main-set/recovery/cool-down steps, intent, why it
+> belongs now, fallback, and clear rules for adjusting it based on fatigue, pain, conditions, or the
+> preceding training response. On publication, use the profile version and context timestamp from
+> `getCoachContext` plus a new stable request ID. If publication returns a profile conflict, refresh
+> context, explain what changed, and revise before asking to save again.
 
-The read API accepts GET requests. Historical plan and model records carry their original authorship and can contain obsolete advice.
+The GPT-facing coach context is compact by design so a production response stays below ChatGPT
+Actions' 100,000-character payload limit. It preserves goals, profile version, physiology, recent
+weeks/runs/responses, load, constraints, future-session summaries, and decision summaries. When a
+conversation needs the exact steps of an already stored workout, call `getPlannedSessions` for that
+single week rather than asking for the entire multi-week plan in one response.
 
-For a whole-route comparison, pass an activity ID as `routeActivityId` to `getComparableRuns`. The filter compares geometric length and 21 positions in travel order on the two simplified routes. The default tolerances are 5% of route length and 100 metres at each position. This check uses route shape only. Weather, GPS noise and sensor changes can still affect a comparison.
+This keeps the conversation in ChatGPT while the API provides fresh evidence, source material, strict
+validation, idempotency, an audit record, and the final write into Plan. A publication supersedes only
+overlapping active future sessions; completed, skipped, cancelled, and historical records are retained.
+
+**Option B — raw fetch in the task prompt.** If you'd rather not add an Action, tell the task:
+
+> Fetch `https://lydiard.<your-subdomain>.workers.dev/api/agent/plan-context?from=2026-04-01`
+> with header `Authorization: Bearer <YOUR_KEY>`. Using the returned JSON (current risk, load
+> status, weekly trend), assess my injury risk and propose the next few weeks of training.
+
+## One-time setup
+
+```bash
+# 1. Create the D1 database and paste its id into wrangler.toml
+npx wrangler d1 create lydiard
+
+# 2. Apply the schema
+npm run d1:migrate            # remote (production)
+
+# 3. Set secrets
+npx wrangler secret put AGENT_API_KEY        # generate a long random string
+npx wrangler secret put SITE_PASSWORD        # password for the phone/desktop web app
+npx wrangler secret put INGEST_API_KEY       # used by the Garmin GitHub Action
+
+# 4. Fill wrangler.toml [vars]: APP_ORIGIN
+
+# 5. Deploy the Worker (includes the web app, API, and ingest endpoint)
+npm run worker:deploy
+
+# 6. Configure GitHub Actions secrets for the hourly Garmin import:
+#    GARMIN_USERNAME, GARMIN_PASSWORD, LYDIARD_INGEST_KEY
+#    Optional repo vars: GARMIN_INCREMENTAL_DAYS, GARMIN_EXTRACT_START,
+#    GARMIN_EXTRACT_END, GARMIN_DATA_TYPES
+
+# 7. Optional but required for the website's "Sync now" button:
+#    Create a fine-grained GitHub token scoped only to this repository with
+#    Actions: read/write, then store it as a Worker secret.
+npx wrangler secret put GITHUB_SYNC_TOKEN
+```
+
+The same `workers.dev` URL serves the app on desktop and phone. The cron keeps the store fresh with
+no machine running at home; the GitHub workflow extracts Garmin data into SQLite, audits it, then
+posts normalized runs and streams to the Worker. Do the first 10-year Garmin bootstrap locally, then
+let GitHub Actions run incremental updates. Normal hourly polls use a 7-day activity window and the
+06:17 UTC poll performs a 45-day reconciliation (`ACTIVITIES_LIST` + `ACTIVITY`); all imports use
+`--no-replace`. The website can dispatch the same workflow on demand when `GITHUB_SYNC_TOKEN` is set,
+with
+`GARMIN_INCREMENTAL_DAYS` / `GARMIN_EXTRACT_START` / `GARMIN_EXTRACT_END` / `GARMIN_DATA_TYPES`
+available for override.
+
+For coaching questions, prefer `coach-context` over reconstructing zones or a plan from raw activities.
+The deterministic in-app generator still creates conservative one-to-three-week proposals. The Custom
+GPT can discuss and publish up to twelve weeks, and the Plan UI requests that full horizon. Later weeks
+should remain contingent on earlier training being absorbed; detailed per-session adaptation guidance
+is displayed alongside the workout steps, intent, fallback, and reasoning.
+
+## Script ingest
+
+External sync jobs can post normalized activities to `POST /api/ingest/activities` with
+`Authorization: Bearer <INGEST_API_KEY>`. The Garmin workflow uses this route after
+`garmin-health-data` downloads/processes Garmin Connect data into `garmin_data.db`. The route can
+replace existing training rows for a full local bootstrap, or upsert without replacement for
+scheduled incremental updates, and stores streams. The Garmin importer sends one activity per
+request to stay within the free Worker CPU limit; larger `--batch-size` values need more CPU budget.
+Use `npm run garmin:import-db -- --no-replace` for incremental or historical imports.
+
+Deriving weekly features from the full history also exceeds that limit, so importers do it
+themselves: page through `GET /api/ingest/weekly-feature-inputs` (follow `next` as
+`afterDate`/`afterId` query parameters), run `deriveStoredWeeklyFeatures`, then post
+`{ "source": "...", "weeks": [...] }` to `POST /api/ingest/weekly-features`. That request replaces
+the stored weeks (`"weeks": null` keeps them), updates sync status, and queues the coach review.
+
+## Security notes
+
+- Training data is private: `/api/agent/*` returns `401` without a valid Bearer key.
+- Garmin credentials live in GitHub Secrets. The workflow cache stores `~/.garminconnect`,
+  `garmin_data.db`, and `garmin_files` so scheduled runs can resume.
+- Rotate the key any time with `npx wrangler secret put AGENT_API_KEY`.

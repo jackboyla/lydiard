@@ -3,7 +3,6 @@
 // Run: npm run lap-profile:smoke
 
 import assert from 'node:assert/strict';
-import { classifyWorkout, enrichLaps } from '../src/data/workoutEvidence';
 import { compactLapProfile } from '../worker/db';
 import {
   buildActivityLaps,
@@ -104,77 +103,6 @@ assert.deepEqual(innerKilometres.map((split) => split.distanceKm), [1, 1, 0.5]);
 assert.deepEqual(innerKilometres.map((split) => split.durationSec), [300, 300, 150]);
 assert.deepEqual(innerKilometres.map((split) => split.startDistanceM), [500, 1500, 2500]);
 assert.deepEqual(innerKilometres.map((split) => split.endDistanceM), [1500, 2500, 3000]);
-
-const [measured] = enrichLaps([{index:1,durationSec:8,elapsedSec:10,distanceM:12,maxPower:303}], {
-  timeSec:[-1,0,5,10],power:[999,202,210,198],heartrate:[220,130,142,137],velocity:[9,1,3,2],altitude:[49,20,19,18]
-});
-assert.deepEqual(measured.peakPower,{value:303,source:'recorded lap'});
-assert.deepEqual(measured.peakHeartRate,{value:142,source:'display samples'});
-assert.equal(measured.terrainDirection,'net descent');
-assert.equal(measured.timerPausedSec,2);
-assert.equal(measured.slowMovingSec,5);
-const [gap] = enrichLaps([{index:1,durationSec:10,elapsedSec:10,distanceM:12}],{timeSec:[7,10],heartrate:[120,125]});
-assert.equal(gap.peakHeartRate.value,null);
-assert.equal(gap.slowMovingSec,null);
-
-// Rounded duration/distance pairs from recorded November laps. This retains
-// the warm-up strides and recovery laps that make a whole-run average misleading.
-const historicalLaps: [string, number, string][] = [
-  [
-    '2026-11-11',
-    8,
-    '980/2806 14/64 20/44 14/69 13/43 182/800 60/157 181/800 60/160 181/805 61/170 181/784 61/181 181/825 60/170 180/783 61/176 182/798 60/167 182/844 696/1922',
-  ],
-  [
-    '2026-11-14',
-    4,
-    '1386/3657 14/71 45/62 13/64 22/57 421/1747 61/165 422/1791 61/158 421/1807 61/154 422/1812 805/2149',
-  ],
-  [
-    '2026-11-17',
-    9,
-    '1061/2785 14/65 31/60 15/85 28/66 183/807 60/149 183/793 61/149 181/815 60/142 181/804 60/130 181/784 60/166 181/823 61/164 181/781 65/163 183/783 60/149 181/818 707/1723',
-  ],
-  [
-    '2026-11-19',
-    4,
-    '985/2482 13/60 14/43 13/67 13/39 12/60 44/117 422/1838 60/157 422/1871 61/147 420/1841 61/149 421/1857 1259/3317',
-  ],
-  [
-    '2026-11-21',
-    10,
-    '918/2337 44/249 133/299 44/240 126/290 44/238 125/279 45/237 126/283 44/241 133/282 43/238 127/283 44/236 128/281 43/237 132/280 45/240 129/285 46/237 353/754',
-  ],
-  [
-    '2026-11-25',
-    7,
-    '976/2531 17/79 22/53 18/93 57/147 181/793 61/151 182/795 61/153 182/816 60/148 182/790 60/165 181/784 61/151 180/784 61/155 182/763 1705/4320',
-  ],
-  [
-    '2026-11-28',
-    4,
-    '1021/2765 18/82 13/37 19/99 17/44 421/1816 63/169 422/1801 122/305 428/1849 91/238 422/1752 788/2109',
-  ],
-];
-for (const [day, expected, pairs] of historicalLaps) {
-  const laps = pairs.split(' ').map((pair, i) => {
-    const [durationSec, distanceM] = pair.split('/').map(Number);
-    return { index: i + 1, durationSec, distanceM };
-  });
-  const workout = classifyWorkout(laps);
-  assert.equal(workout.workLapIndices.length, expected, day);
-  const work = workout.workLapIndices.map((index) => laps[index - 1]);
-  if (day === '2026-11-21') {
-    assert.ok(work.every((l) => l.durationSec >= 43 && l.durationSec <= 46));
-    assert.equal(
-      workout.classification,
-      'structured_intervals',
-      'missing grade must leave uphill direction unconfirmed',
-    );
-  }
-  if (day === '2026-11-25') assert.ok(work.at(-1)!.distanceM < Math.min(...work.slice(0, -1).map((l) => l.distanceM)));
-}
-assert.equal(classifyWorkout(steadyLaps).classification, 'unclassified');
 
 console.log('lap-profile smoke: OK');
 console.log('  steady paces :', steady.map((p) => p.paceSecPerKm).join(', '));

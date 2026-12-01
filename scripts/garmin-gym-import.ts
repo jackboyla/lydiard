@@ -3,7 +3,7 @@
 //
 //   npm run garmin:import-gym -- [--no-replace] [--dry-run] [--allow-empty]
 //
-// Env: LYDIARD_INGEST_KEY, LYDIARD_BASE_URL, GARMIN_DB_PATH,
+// Env: LYDIARD_INGEST_KEY (or AGENT_API_KEY), LYDIARD_BASE_URL, GARMIN_DB_PATH,
 //      GARMIN_GYM_ACTIVITY_TYPES (default "strength_training,fitness_equipment").
 import type { GymSession } from '../src/types';
 import { sqliteJson } from './lib/sqlite';
@@ -24,10 +24,10 @@ interface GymRow {
 const dbPath = process.env.GARMIN_DB_PATH ?? 'garmin_data.db';
 const baseUrl = (process.env.LYDIARD_BASE_URL ?? '').replace(/\/$/, '');
 if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. https://lydiard.<subdomain>.workers.dev');
-const ingestKey = process.env.LYDIARD_INGEST_KEY;
+const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
 const dryRun = process.argv.includes('--dry-run');
 const allowEmpty = process.argv.includes('--allow-empty');
-const replace = false;
+const replace = !process.argv.includes('--no-replace');
 const importFrom = dateArgument('--from', process.env.GARMIN_IMPORT_FROM);
 const importTo = dateArgument('--to', process.env.GARMIN_IMPORT_TO);
 const types = (process.env.GARMIN_GYM_ACTIVITY_TYPES ?? 'strength_training,fitness_equipment')
@@ -36,7 +36,7 @@ const types = (process.env.GARMIN_GYM_ACTIVITY_TYPES ?? 'strength_training,fitne
   .filter(Boolean);
 
 if (!ingestKey && !dryRun) {
-  throw new Error('Set LYDIARD_INGEST_KEY, or run with --dry-run.');
+  throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY, or run with --dry-run.');
 }
 
 const typeList = types.map((type) => `'${type.replace(/'/g, "''")}'`).join(',');

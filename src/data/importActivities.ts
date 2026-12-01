@@ -8,6 +8,7 @@ import {
   buildImportedTrainingFromActivities,
   isFinitePositive,
   isUsefulHeartRate,
+  normalizeRunCadence,
   type ImportedActivity,
   type ImportedTrainingData,
 } from './deriveWeekly';
@@ -99,19 +100,19 @@ function parseActivityRow(row: Record<string, string>, index: number): ImportedA
   const date = dateValue ? parseDate(dateValue.value) : null;
   const distanceKm = distanceValue ? parseDistanceKm(distanceValue.value, distanceValue.key) : null;
   const movingTimeSec = movingTimeValue ? parseDurationSec(movingTimeValue.value, movingTimeValue.key) : null;
-  const elapsedTimeSec = elapsedTimeValue ? parseDurationSec(elapsedTimeValue.value, elapsedTimeValue.key) : null;
+  const elapsedTimeSec = elapsedTimeValue ? parseDurationSec(elapsedTimeValue.value, elapsedTimeValue.key) : movingTimeSec;
 
-  if (!date) {
+  if (!date || !distanceKm || !movingTimeSec || distanceKm < 0.8 || movingTimeSec < 240) {
     return null;
   }
 
-  const type = pick(row, TYPE_FIELDS)?.value.trim() || 'Unknown';
+  const type = pick(row, TYPE_FIELDS)?.value.trim() || 'Run';
   const name = pick(row, NAME_FIELDS)?.value.trim() || type;
   const averageHeartRate = parseOptionalNumber(pick(row, HEART_RATE_FIELDS)?.value);
-  const cadence = pick(row, CADENCE_FIELDS);
-  const averageCadenceSpm = cadence && /spm|steps.*min/i.test(cadence.key) ? parseOptionalNumber(cadence.value) : undefined;
+  const rawCadence = parseOptionalNumber(pick(row, CADENCE_FIELDS)?.value);
+  const averageCadenceSpm = normalizeRunCadence(rawCadence);
   const elevation = pick(row, ELEVATION_FIELDS);
-  const elevationGainM = elevation ? parseElevationM(elevation.value, elevation.key) : null;
+  const elevationGainM = elevation ? parseElevationM(elevation.value, elevation.key) : 0;
   const relativeEffort = parseOptionalNumber(pick(row, LOAD_FIELDS)?.value);
   const hrvMs = parseOptionalNumber(pick(row, HRV_FIELDS)?.value);
   const sleepHours = parseSleepHours(pick(row, SLEEP_FIELDS)?.value);
@@ -123,7 +124,7 @@ function parseActivityRow(row: Record<string, string>, index: number): ImportedA
     date,
     distanceKm,
     movingTimeSec,
-    elapsedTimeSec,
+    elapsedTimeSec: elapsedTimeSec ?? movingTimeSec,
     averageHeartRate: isUsefulHeartRate(averageHeartRate) ? averageHeartRate : undefined,
     averageCadenceSpm,
     elevationGainM,
@@ -270,9 +271,8 @@ function parseDurationSec(raw: string, key: string): number | null {
   return value;
 }
 
-function parseElevationM(raw: string, key: string): number | null {
-  const value = parseOptionalNumber(raw);
-  if (value === undefined) return null;
+function parseElevationM(raw: string, key: string): number {
+  const value = parseOptionalNumber(raw) ?? 0;
 
   if (key.toLowerCase().includes('ft')) {
     return value * 0.3048;

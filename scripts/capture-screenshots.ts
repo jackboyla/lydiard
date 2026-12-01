@@ -30,11 +30,11 @@ interface Shot {
 }
 
 const SHOTS: Shot[] = [
-  { name: 'log', url: '/?view=log', waitFor: '.ev-day', settleMs: 1200 },
+  { name: 'log', url: '/?view=log', waitFor: '.training-week-block-wrap', settleMs: 1200 },
   // fix-44 is the newest seeded run: it carries streams and a note.
-  { name: 'activity', url: '/?view=log&activity=fix-44', waitFor: '.ev-run', settleMs: 3000 },
-  { name: 'progress', url: '/?view=progress', waitFor: '.ev-table', settleMs: 1500, scrollTo: '.ev-table' },
-  { name: 'data', url: '/?view=data', waitFor: '.ev-list', settleMs: 1500 },
+  { name: 'activity', url: '/?view=log&activity=fix-44', waitFor: '.activity-detail-page', settleMs: 3000 },
+  { name: 'progress', url: '/?view=progress', waitFor: '.weekly-totals-hit', settleMs: 1500, scrollTo: '.weekly-totals-surface' },
+  { name: 'plan', url: '/?view=plan', waitFor: '.plan-view', settleMs: 1500 },
 ];
 
 // A phone shot is small enough to keep at 2x; a 2x desktop shot costs megabytes

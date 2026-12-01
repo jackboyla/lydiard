@@ -19,8 +19,8 @@ export interface BestEffortActivityInput {
   name: string;
   startDate: string;
   startDateLocal: string;
-  distanceKm: number | null;
-  movingTimeSec: number | null;
+  distanceKm: number;
+  movingTimeSec: number;
   timeSec?: number[];
   distanceM?: number[];
 }
@@ -62,13 +62,12 @@ function bestEffortForTargetFromPoints(
   distanceKm: number,
   points: StreamPoint[] | undefined,
 ): Omit<BestEffortEntry, 'rank'> | null {
+  if (activity.distanceKm < distanceKm * 0.98 || activity.movingTimeSec <= 0) {
+    return null;
+  }
   const streamEffort = points ? fastestStreamSegmentFromPoints(points, distanceKm * 1000) : null;
-  const summaryEstimate = activity.movingTimeSec != null && activity.movingTimeSec > 0 &&
-    activity.distanceKm != null && activity.distanceKm >= distanceKm * 0.98
-    ? activity.movingTimeSec * distanceKm / activity.distanceKm
-    : null;
-  const seconds = streamEffort?.seconds ?? summaryEstimate;
-  if (seconds == null) return null;
+  const seconds = streamEffort?.seconds
+    ?? (activity.movingTimeSec * distanceKm) / Math.max(activity.distanceKm, 0.001);
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return null;
   }

@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HeartPulse, Moon } from 'lucide-react';
-import { addDays, averageBefore, formatSleep, formatVersusAverage, nightValue, type RecoveryMetric } from '../analysis/recoveryTrend';
+import {
+  addDays,
+  averageBefore,
+  computeHrvTrend,
+  hrvLoadGuidance,
+  type HrvTrend,
+  formatSleep,
+  formatVersusAverage,
+  nightValue,
+  type RecoveryMetric,
+} from '../analysis/recoveryTrend';
 import type { RecoveryNight } from '../types';
-import { ReadState, useRead } from './EvidenceShared';
-import './recovery-charts.css';
 
 const PERIODS = [7, 30, 90] as const;
 type Period = (typeof PERIODS)[number];
@@ -16,39 +24,26 @@ const METRICS: Record<RecoveryMetric, { title: string; icon: typeof Moon }> = {
 interface ChartPoint {
   day: string;
   value?: number;
+  average?: number;
+  hrvTrend?: HrvTrend;
 }
 
 export function useRecoveryByDay(nights: RecoveryNight[]): Map<string, RecoveryNight> {
   return useMemo(() => new Map(nights.map((night) => [night.day, night])), [nights]);
 }
 
-export function OvernightLog({ end }: { end: string }) {
-  const { data, error } = useRead<{ nights: RecoveryNight[] }>('/api/recovery?from=' + addDays(end, -89) + '&to=' + end);
-  const [chosen, setChosen] = useState('');
-  const sources = [...new Set(data?.nights.map(night => night.source || 'Unknown source'))].sort();
-  const source = sources.includes(chosen) ? chosen : sources[0];
-  const byDay = useMemo(() => new Map(data?.nights.filter(night => (night.source || 'Unknown source') === source)
-    .map(night => [night.day, night])), [data, source]);
-  if (!byDay.size) return <ReadState error={error} />;
-  return <>
-    {sources.length > 1 && <label>Overnight source<select value={source} onChange={(e) => setChosen(e.target.value)}>
-      {sources.map(value => <option key={value}>{value}</option>)}
-    </select></label>}
-    <RecoveryTrends key={source + end} byDay={byDay} end={end} />
-  </>;
-}
-
-export function RecoveryTrends({ byDay, end = localToday() }: { byDay: ReadonlyMap<string, RecoveryNight>; end?: string }) {
-  if (!byDay.size) return null;
+/** Sleep and HRV side by side at the top of Log; hidden when no nights are synced. */
+export function RecoveryTrends({ byDay }: { byDay: ReadonlyMap<string, RecoveryNight> }) {
+  if (byDay.size === 0) return null;
   return (
     <section className="recovery-trends" aria-label="Overnight recovery">
-      <RecoveryChart byDay={byDay} end={end} metric="sleep" />
-      <RecoveryChart byDay={byDay} end={end} metric="hrv" />
+      <RecoveryChart byDay={byDay} metric="sleep" />
+      <RecoveryChart byDay={byDay} metric="hrv" />
     </section>
   );
 }
 
-function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, RecoveryNight>; end: string; metric: RecoveryMetric }) {
+function RecoveryChart({ byDay, metric }: { byDay: ReadonlyMap<string, RecoveryNight>; metric: RecoveryMetric }) {
   const shellRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [width, setWidth] = useState(360);
@@ -65,15 +60,23 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
   }, []);
 
   const points = useMemo<ChartPoint[]>(
-    () => Array.from({ length: period }, (_, i) => {
-      const day = addDays(end, i - period + 1);
-      return { day, value: nightValue(byDay.get(day), metric) };
-    }), [byDay, end, metric, period],
+    () => {
+      const observations = metric === 'hrv' ? [...byDay.values()].flatMap(night =>
+        night.source && night.hrvMs !== undefined ? [{ day: night.day, source: night.source, hrvRmssdMs: night.hrvMs }] : [],
+      ) : [];
+      return Array.from({ length: period }, (_, index) => {
+        const day = addDays(today, index - period + 1);
+        const hrvTrend = metric === 'hrv' ? computeHrvTrend(observations, day) : undefined;
+        const average = hrvTrend ? hrvTrend.acuteMs : averageBefore(byDay, day, 'sleep');
+        return { day, value: nightValue(byDay.get(day), metric), average, hrvTrend };
+      });
+    },
+    [byDay, metric, period, today],
   );
   const chart = useMemo(() => buildChart(points, width, metric), [points, width, metric]);
 
   const latestWithValue = [...points].reverse().find((point) => point.value !== undefined);
-  const selectedIndex = Math.max(0, points.findIndex((point) => point.day === (activeDay ?? latestWithValue?.day ?? end)));
+  const selectedIndex = Math.max(0, points.findIndex((point) => point.day === (activeDay ?? (metric === 'hrv' ? today : latestWithValue?.day) ?? today)));
   const selected = points[selectedIndex];
   const { title, icon: Icon } = METRICS[metric];
 
@@ -89,6 +92,11 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
   const moveBy = (delta: number) => {
     setActiveDay(points[Math.max(0, Math.min(points.length - 1, selectedIndex + delta))].day);
   };
+
+  const delta = selected.value !== undefined && selected.average !== undefined ? selected.value - selected.average : 0;
+  const tone = selected.value === undefined || selected.average === undefined || Math.abs(delta) < 1e-9
+    ? 'level'
+    : delta > 0 ? 'up' : 'down';
 
   return (
     <article className={`product-card recovery-chart recovery-chart-${metric}`} aria-label={`${title} trend`}>
@@ -111,7 +119,9 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
       <div className="recovery-chart-readout" aria-live="polite">
         <small>{metric === 'hrv' ? 'Night ending ' : ''}{selected.day === today ? 'Today' : formatDay(selected.day)}</small>
         <strong>{selected.value === undefined ? 'No reading' : formatValue(selected.value, metric)}</strong>
-        <span className="recovery-chart-source">{byDay.get(selected.day)?.source || (byDay.values().next().value?.source) || 'Unknown source'}</span>
+        {metric === 'sleep' && selected.value !== undefined && (
+          <span className={`recovery-chart-delta tone-${tone}`}>{formatVersusAverage(selected.value, selected.average, metric)}</span>
+        )}
       </div>
 
       <div ref={shellRef} className="recovery-chart-shell">
@@ -121,12 +131,19 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
           viewBox={`0 0 ${chart.width} ${chart.height}`}
           role="img"
           tabIndex={0}
-          aria-label={`${title} for the ${period} days ending ${end}. Use the arrow keys to move through the days.`}
+          aria-label={`${title} for the last ${period} days with the 7-night average. Use the arrow keys to move through the days.`}
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft') { event.preventDefault(); moveBy(-1); }
             if (event.key === 'ArrowRight') { event.preventDefault(); moveBy(1); }
           }}
         >
+          {points.map((point, index) => {
+            const band = point.hrvTrend;
+            if (band?.lowerMs === undefined || band.upperMs === undefined) return null;
+            return <rect key={point.day} className="recovery-chart-band"
+              x={chart.x(index) - chart.step / 2} width={chart.step}
+              y={chart.y(band.upperMs)} height={Math.max(1, chart.y(band.lowerMs) - chart.y(band.upperMs))} />;
+          })}
           {chart.gridLines.map((line) => (
             <g key={line.label} className="recovery-chart-grid">
               <line x1={chart.left} y1={line.y} x2={chart.right} y2={line.y} />
@@ -161,7 +178,7 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
                 ))}
               </>
             )}
-
+          <path className="recovery-chart-average" d={chart.averagePath} />
 
           {chart.ticks.map((tick) => (
             <text key={tick.day} className={`recovery-chart-tick${tick.day === today ? ' is-today' : ''}`} x={tick.x} y={chart.height - 4}>
@@ -186,7 +203,25 @@ function RecoveryChart({ byDay, end, metric }: { byDay: ReadonlyMap<string, Reco
           />
         </svg>
       </div>
+      <p className="recovery-chart-key"><i aria-hidden="true" /> {metric === 'sleep' ? 'Prior 7-night average' : '7-day average'}{metric === 'hrv' && <> <b aria-hidden="true" /> Personal range</>}</p>
+      {selected.hrvTrend && <HrvReadout trend={selected.hrvTrend} />}
     </article>
+  );
+}
+
+function HrvReadout({ trend }: { trend: HrvTrend }) {
+  const guidance = hrvLoadGuidance(trend.status);
+  return (
+    <div className="hrv-training-read" aria-live="polite">
+      {trend.acuteMs !== undefined && <strong>7-day average {trend.acuteMs.toFixed(1)} ms</strong>}
+      {trend.midpointMs !== undefined && trend.lowerMs !== undefined && trend.upperMs !== undefined && (
+        <span>Midpoint {trend.midpointMs.toFixed(1)} ms · Range {trend.lowerMs.toFixed(1)}–{trend.upperMs.toFixed(1)} ms</span>
+      )}
+      <span>{guidance ?? (trend.status === 'insufficient'
+        ? 'Waiting for 5 recent nights and 60 baseline nights from the same source.'
+        : 'At or above your midpoint. Check how you feel and how recent runs went before adding load.')}</span>
+      <small>{trend.acuteNights}/7 recent nights · {trend.baselineNights}/84 prior nights{trend.source && ` · ${trend.source}`}</small>
+    </div>
   );
 }
 
@@ -219,7 +254,7 @@ function buildChart(points: ChartPoint[], width: number, metric: RecoveryMetric)
   const right = width - 40;
   const step = (right - left) / Math.max(points.length, 1);
   const x = (index: number) => round(left + step * (index + 0.5));
-  const values = points.map((point) => point.value).filter((value): value is number => value !== undefined);
+  const values = points.flatMap((point) => [point.value, point.average, point.hrvTrend?.lowerMs, point.hrvTrend?.upperMs]).filter((value): value is number => value !== undefined);
 
   let low: number;
   let high: number;
@@ -251,6 +286,7 @@ function buildChart(points: ChartPoint[], width: number, metric: RecoveryMetric)
     y,
     barWidth: Math.max(2, Math.min(22, step * 0.62)),
     valuePath: segmentedPath(points.map((point) => point.value), x, y),
+    averagePath: segmentedPath(points.map((point) => point.average), x, y),
     gridLines: gridValues.map((value) => ({
       y: y(value),
       label: metric === 'sleep' ? `${Math.round(value / 60)}h` : `${Math.round(value)}`,

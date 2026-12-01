@@ -4,7 +4,7 @@ compatibility_date = "2026-06-30"
 workers_dev = true
 
 [triggers]
-# Garmin polls run twice an hour; checkins and Fitbit imports use the :23 tick.
+# Garmin polls run twice an hour; checkins and coach maintenance use the :23 tick.
 crons = ["7,37 * * * *", "23 * * * *"]
 
 [assets]
@@ -48,13 +48,3 @@ CHECKIN_HOUR = "19"
 WHATSAPP_TEMPLATE_NAME = "daily_training_checkin"
 WHATSAPP_TEMPLATE_LANGUAGE = "en_GB"
 WHATSAPP_GRAPH_VERSION = "v26.0"
-
-[[r2_buckets]]
-binding = "ACTIVITY_SOURCES"
-bucket_name = "lydiard-private-activity-sources"
-
-
-[[ratelimits]]
-name = "EVIDENCE_LIMITER"
-namespace_id = "41526"
-simple = { limit = 180, period = 60 }

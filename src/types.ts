@@ -131,13 +131,6 @@ export interface RecoveryObservation {
 
 /** Short subjective pulse used on run and rest days. */
 export interface DailyCheckin {
-  precedingActivityId?: string;
-  generalFatigue?: number;
-  lifeStress?: number;
-  painLocation?: string;
-  muscleSoreness?: number;
-  stairHeaviness?: number;
-  illnessSymptoms?: string;
   day: string;
   energy?: number;
   legFreshness?: number;
@@ -187,19 +180,11 @@ export interface ActivitySummary {
   endLat?: number;
   endLng?: number;
   summaryPolyline?: string; // encoded polyline for the overview map
-  hasRecordedRoute?: boolean;
   hasStreams: boolean;
   decouplingPct?: number; // true stream-derived HR-pace decoupling
   activityNote?: string; // runner-authored note attached to this activity
   lapProfile?: LapProfilePoint[]; // compact recorded-lap pace/distance for the calendar mini-profile
 }
-
-export type SourceActivitySummary = Omit<ActivitySummary, 'distanceKm' | 'movingTimeSec' | 'elapsedTimeSec' | 'elevationGainM'> & {
-  distanceKm: number | null;
-  movingTimeSec: number | null;
-  elapsedTimeSec: number | null;
-  elevationGainM: number | null;
-};
 
 /**
  * A gym / strength session. Deliberately separate from ActivitySummary: gym work
@@ -235,21 +220,15 @@ export interface TrainingPlanDay {
   updatedAt: string;
 }
 
-export type SensorSeries = Array<number | null>;
-
-export const GAP_PRESERVING_CHART = 'observed-decimation-v1';
-export const LEGACY_CHART_WARNING = 'Legacy chart: earlier imports could fill missing readings from nearby samples. Sensor coverage is unverified.';
-
 export interface ActivityStreams {
-  chartMethod?: typeof GAP_PRESERVING_CHART | null;
   latlng?: Array<[number, number]>;
   timeSec?: number[];
-  heartrate?: SensorSeries;
-  cadence?: SensorSeries;
-  power?: SensorSeries;
-  velocity?: SensorSeries;
-  altitude?: SensorSeries;
-  distanceM?: SensorSeries;
+  heartrate?: number[];
+  cadence?: number[];
+  power?: number[];
+  velocity?: number[];
+  altitude?: number[];
+  distanceM?: number[];
   laps?: ActivityLap[];
 }
 
@@ -258,9 +237,6 @@ export interface ActivityLap {
   distanceM: number;
   durationSec: number;
   elapsedSec?: number;
-  movingSec?: number;
-  minHeartRate?: number;
-  minPower?: number;
   averageHeartRate?: number;
   maxHeartRate?: number;
   averagePower?: number;

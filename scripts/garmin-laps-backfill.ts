@@ -8,9 +8,6 @@ interface LapRow {
   distance_m: number | null;
   duration_sec: number | null;
   elapsed_sec: number | null;
-  moving_sec: number | null;
-  min_hr: number | null;
-  min_power: number | null;
   average_hr: number | null;
   max_hr: number | null;
   average_power: number | null;
@@ -26,12 +23,12 @@ interface LapActivity {
 const dbPath = process.env.GARMIN_DB_PATH ?? 'garmin_data.db';
 const baseUrl = (process.env.LYDIARD_BASE_URL ?? '').replace(/\/$/, '');
 if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. https://lydiard.<subdomain>.workers.dev');
-const ingestKey = process.env.LYDIARD_INGEST_KEY;
+const ingestKey = process.env.LYDIARD_INGEST_KEY ?? process.env.AGENT_API_KEY;
 const dryRun = process.argv.includes('--dry-run');
 const remoteD1 = process.argv.includes('--remote-d1');
 const batchSize = positiveInteger(readArg('--batch-size') ?? process.env.GARMIN_LAP_BATCH_SIZE) ?? 50;
 if (batchSize > 100) throw new Error('--batch-size cannot exceed 100.');
-if (!ingestKey && !dryRun && !remoteD1) throw new Error('Set LYDIARD_INGEST_KEY, use --remote-d1, or run with --dry-run.');
+if (!ingestKey && !dryRun && !remoteD1) throw new Error('Set LYDIARD_INGEST_KEY or AGENT_API_KEY, use --remote-d1, or run with --dry-run.');
 
 const rows = await sqliteJson<LapRow>(
   dbPath,
@@ -42,9 +39,6 @@ const rows = await sqliteJson<LapRow>(
     MAX(CASE WHEN l.name = 'total_distance' THEN l.value END) AS distance_m,
     MAX(CASE WHEN l.name = 'total_timer_time' THEN l.value END) AS duration_sec,
     MAX(CASE WHEN l.name = 'total_elapsed_time' THEN l.value END) AS elapsed_sec,
-    MAX(CASE WHEN l.name = 'total_moving_time' THEN l.value END) AS moving_sec,
-    MAX(CASE WHEN l.name = 'min_heart_rate' THEN l.value END) AS min_hr,
-    MAX(CASE WHEN l.name = 'min_power' THEN l.value END) AS min_power,
     MAX(CASE WHEN l.name = 'avg_heart_rate' THEN l.value END) AS average_hr,
     MAX(CASE WHEN l.name = 'max_heart_rate' THEN l.value END) AS max_hr,
     COALESCE(
@@ -77,9 +71,6 @@ for (const row of rows) {
     distanceM,
     durationSec,
     elapsedSec: positiveNumber(row.elapsed_sec),
-    movingSec: row.moving_sec !== null && row.moving_sec >= 0 ? row.moving_sec : undefined,
-    minPower: row.min_power !== null && row.min_power >= 0 ? row.min_power : undefined,
-    minHeartRate: heartRate(row.min_hr),
     averageHeartRate: heartRate(row.average_hr),
     maxHeartRate: heartRate(row.max_hr),
     averagePower: positiveNumber(row.average_power),
@@ -128,7 +119,7 @@ function backfillRemoteD1(items: LapActivity[], size: number): number {
       INSERT INTO activity_streams (activity_id, laps, point_count, fetched_at)
       SELECT '${activity.activityId}', '${JSON.stringify(activity.laps)}', 0, '${fetchedAt}'
       WHERE EXISTS (SELECT 1 FROM activities WHERE id = '${activity.activityId}')
-      ON CONFLICT(activity_id) DO UPDATE SET laps=excluded.laps, fetched_at=excluded.fetched_at WHERE activity_streams.laps IS NULL;
+      ON CONFLICT(activity_id) DO UPDATE SET laps=excluded.laps, fetched_at=excluded.fetched_at;
     `).join('\n');
     const result = spawnSync(
       'node_modules/.bin/wrangler',
@@ -189,5 +180,5 @@ function positiveInteger(value: unknown): number | undefined {
 
 function heartRate(value: unknown): number | undefined {
   const number = finiteNumber(value);
-  return number !== undefined && number > 0 && number < 255 ? number : undefined;
+  return number !== undefined && number >= 40 && number <= 240 ? number : undefined;
 }

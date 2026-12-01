@@ -1,7 +1,6 @@
-import { difficultyRating } from '../src/data/checkinScale';
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
-import { getDailyCheckin, type DailyCheckin } from './db';
+import { getDailyCheckin, upsertDailyCheckin, type DailyCheckin, type DailyCheckinInput } from './db';
 import type { Env } from './env';
 import { getPushSubscriptions, sendCheckinPush, webPushConfigured } from './webPush';
 
@@ -163,16 +162,27 @@ export function parsePulse(input: Record<string, unknown>): CheckinPulse | Error
 }
 
 export async function savePulse(db: D1Database, day: string, pulse: CheckinPulse, source: string): Promise<DailyCheckin> {
-  const now=new Date().toISOString();
-  await db.prepare(`INSERT INTO daily_checkins(day,leg_freshness,energy,motivation,pain_level,sleep_quality,note,source,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(day) DO UPDATE SET leg_freshness=excluded.leg_freshness,energy=excluded.energy,motivation=excluded.motivation,
-      pain_level=excluded.pain_level,sleep_quality=excluded.sleep_quality,note=excluded.note,source=excluded.source,
-      updated_at=excluded.updated_at,version=daily_checkins.version+1`)
-    .bind(day,pulse.legFreshness,pulse.energy,pulse.motivation,pulse.painLevel,pulse.sleepQuality,pulse.note,source,now,now).run();
-  const saved=await getDailyCheckin(db,day);
-  if (!saved) throw new Error('Daily check-in could not be saved.');
-  return saved;
+  const current = await getDailyCheckin(db, day);
+  const input: DailyCheckinInput = {
+    day,
+    energy: pulse.energy,
+    legFreshness: pulse.legFreshness,
+    motivation: pulse.motivation,
+    painLevel: pulse.painLevel,
+    generalFatigue: current?.generalFatigue,
+    lifeStress: current?.lifeStress,
+    leftKneePain: current?.leftKneePain,
+    rightKneePain: current?.rightKneePain,
+    leftAchillesPain: current?.leftAchillesPain,
+    rightAchillesPain: current?.rightAchillesPain,
+    painAlteredGait: current?.painAlteredGait ?? false,
+    illnessSuspected: current?.illnessSuspected ?? false,
+    sleepQuality: pulse.sleepQuality,
+    bodyweightKg: current?.bodyweightKg,
+    note: pulse.note,
+    source,
+  };
+  return upsertDailyCheckin(db, input);
 }
 
 function parseCompactReply(text: string): CheckinPulse | Error {
@@ -343,31 +353,30 @@ function checkinPage(day: string, token: string, saved: DailyCheckin | null, err
     <main>
       <p class="eyebrow">Lydiard daily pulse</p>
       <h1>How are you absorbing the work?</h1>
-      <p class="intro">Higher numbers mean more difficulty. Rest days count too.</p>
+      <p class="intro">Five quick answers. Rest days count too.</p>
       ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
       <form method="post" action="/check-in/${encodeURIComponent(token)}">
-        ${ratingRow('legFreshness', 'Heavy legs', ['Fresh', 'Slight', 'Moderate', 'Heavy', 'Very heavy'], values.legFreshness)}
-        ${ratingRow('energy', 'Lack of energy', ['Energetic', 'Slight', 'Moderate', 'Low energy', 'Exhausted'], values.energy)}
+        ${ratingRow('legFreshness', 'Leg freshness', ['Cooked', 'Heavy', 'Okay', 'Good', 'Fresh'], values.legFreshness)}
+        ${ratingRow('energy', 'Overall energy', ['Empty', 'Low', 'Okay', 'Good', 'High'], values.energy)}
         ${ratingRow('painLevel', 'Pain / niggles', ['None', 'Mild', 'Moderate', 'Significant'], values.painLevel, 0)}
-        ${ratingRow('motivation', 'Lack of motivation', ['Motivated', 'Slight', 'Moderate', 'Low drive', 'No drive'], values.motivation)}
-        ${ratingRow('sleepQuality', 'Poor sleep', ['Restful', 'Slight', 'Moderate', 'Poor', 'Very poor'], values.sleepQuality)}
+        ${ratingRow('motivation', 'Motivation', ['None', 'Low', 'Okay', 'Good', 'High'], values.motivation)}
+        ${ratingRow('sleepQuality', 'Sleep quality', ['Poor', 'Weak', 'Okay', 'Good', 'Great'], values.sleepQuality)}
         <label class="note"><span>Anything else? <small>Optional</small></span><textarea name="note" maxlength="1000" rows="2" placeholder="One line is enough">${escapeHtml(saved?.note ?? '')}</textarea></label>
         <button type="submit">${saved ? 'Update today' : 'Save check-in'}</button>
       </form>
-      ${allowWhatsAppReply ? '<p class="reply-help">WhatsApp replies use the original order and scales. Higher means fresher legs, more energy, more pain (0–3), more motivation and better sleep. Example: <strong>4 4 0 4 5</strong></p>' : ''}
+      ${allowWhatsAppReply ? '<p class="reply-help">You can also reply in WhatsApp with five numbers: legs, energy, niggles (0–3), motivation, sleep. Example: <strong>4 4 0 4 5</strong></p>' : ''}
     </main>`, `${day} check-in`);
 }
 
 function ratingRow(name: string, label: string, labels: string[], selected: number | undefined, start = 1): string {
   return `<fieldset><legend>${escapeHtml(label)}</legend><div class="choices">${labels.map((text, index) => {
-    const displayed = index + start;
-    const value = difficultyRating(name, displayed);
-    return `<label><input type="radio" name="${name}" value="${value}" ${selected === value ? 'checked' : ''} required><span><b>${displayed}</b><small>${escapeHtml(text)}</small></span></label>`;
+    const value = index + start;
+    return `<label><input type="radio" name="${name}" value="${value}" ${selected === value ? 'checked' : ''} required><span><b>${value}</b><small>${escapeHtml(text)}</small></span></label>`;
   }).join('')}</div></fieldset>`;
 }
 
 function thanksPage(saved: DailyCheckin): string {
-  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your training log now includes your answers for ${escapeHtml(saved.day)}.</p></main>`, 'Check-in saved');
+  return pageShell(`<main class="thanks"><div class="check">✓</div><p class="eyebrow">Saved</p><h1>That’s today covered.</h1><p>Your coach now has the signal for ${escapeHtml(saved.day)}. One off day gets recorded; a trend gets attention.</p><p class="summary">Legs ${saved.legFreshness}/5 · Energy ${saved.energy}/5 · Niggles ${painLabel(saved.painLevel ?? 0)} · Motivation ${saved.motivation}/5 · Sleep ${saved.sleepQuality}/5</p></main>`, 'Check-in saved');
 }
 
 function expiredPage(): string {

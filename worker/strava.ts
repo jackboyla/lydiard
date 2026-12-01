@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { SourceActivitySummary } from '../src/types';
+import type { ActivitySummary } from '../src/types';
 import type { Env } from './env';
 import { getAthlete, saveAthlete, updateAthleteTokens } from './db';
 import type { RawStreams } from './streams';
@@ -138,7 +138,6 @@ export async function fetchActivities(accessToken: string, afterUnix: number, ma
 }
 
 export interface StreamFetchResult {
-  raw?: ArrayBuffer;
   streams: RawStreams | null;
   rateLimit: RateLimit | null;
   status: number;
@@ -146,7 +145,7 @@ export interface StreamFetchResult {
 
 export async function fetchStreams(accessToken: string, activityId: string): Promise<StreamFetchResult> {
   const url = new URL(`https://www.strava.com/api/v3/activities/${activityId}/streams`);
-  url.searchParams.set('keys', 'time,latlng,heartrate,cadence,velocity_smooth,altitude,distance,watts,grade_smooth,moving,temp');
+  url.searchParams.set('keys', 'time,latlng,heartrate,cadence,velocity_smooth,altitude,distance');
   url.searchParams.set('key_by_type', 'true');
   const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
   const rateLimit = parseRateLimit(response.headers.get('x-ratelimit-usage'), response.headers.get('x-ratelimit-limit'));
@@ -158,29 +157,29 @@ export async function fetchStreams(accessToken: string, activityId: string): Pro
     return { streams: null, rateLimit, status: response.status };
   }
 
-  const raw = await response.arrayBuffer();
-  const body = JSON.parse(new TextDecoder().decode(raw)) as Record<string, { data?: unknown } | undefined>;
+  const body = (await response.json()) as Record<string, { data?: unknown } | undefined>;
   const streams: RawStreams = {
     time: asNumberArray(body.time?.data),
     latlng: asLatLngArray(body.latlng?.data),
     heartrate: asNumberArray(body.heartrate?.data),
-    power: asNumberArray(body.watts?.data),
+    cadence: asNumberArray(body.cadence?.data),
     velocity_smooth: asNumberArray(body.velocity_smooth?.data),
     altitude: asNumberArray(body.altitude?.data),
     distance: asNumberArray(body.distance?.data),
   };
-  return { raw, streams, rateLimit, status: 200 };
+  return { streams, rateLimit, status: 200 };
 }
 
-export function mapActivityToSummary(activity: StravaActivity): SourceActivitySummary | null {
-  const start = activity.start_date;
+export function mapActivityToSummary(activity: StravaActivity): ActivitySummary | null {
+  const start = activity.start_date ?? activity.start_date_local;
   const date = start ? new Date(start) : null;
-  const distanceKm = activity.distance == null ? null : activity.distance / 1000;
-  const movingTimeSec = activity.moving_time ?? null;
-  if (!date || Number.isNaN(date.getTime())) {
+  const distanceKm = (activity.distance ?? 0) / 1000;
+  const movingTimeSec = activity.moving_time ?? 0;
+  if (!date || Number.isNaN(date.getTime()) || distanceKm < 0.8 || movingTimeSec < 240) {
     return null;
   }
-  const sportType = activity.sport_type ?? activity.type ?? 'Unknown';
+  const sportType = activity.sport_type ?? activity.type ?? 'Run';
+  const runLike = /run|jog|race/i.test(`${sportType} ${activity.name ?? ''}`);
   return {
     id: String(activity.id),
     name: activity.name ?? 'Strava activity',
@@ -189,12 +188,13 @@ export function mapActivityToSummary(activity: StravaActivity): SourceActivitySu
     startDateLocal: activity.start_date_local ?? date.toISOString(),
     distanceKm,
     movingTimeSec,
-    elapsedTimeSec: activity.elapsed_time ?? null,
+    elapsedTimeSec: activity.elapsed_time ?? movingTimeSec,
     averageHeartRate: isUsefulHr(activity.average_heartrate) ? activity.average_heartrate : undefined,
     maxHeartRate: isUsefulHr(activity.max_heartrate) ? activity.max_heartrate : undefined,
-    elevationGainM: activity.total_elevation_gain ?? null,
+    averageCadenceSpm: runLike ? normalizeRunCadence(activity.average_cadence) : activity.average_cadence,
+    elevationGainM: activity.total_elevation_gain ?? 0,
     relativeEffort: activity.suffer_score,
-    averageWatts: normalizePower(activity.average_watts),
+    averageWatts: firstUsefulPower(activity.average_watts, activity.weighted_average_watts),
     averageSpeed: activity.average_speed,
     startLat: activity.start_latlng?.[0],
     startLng: activity.start_latlng?.[1],
@@ -205,11 +205,34 @@ export function mapActivityToSummary(activity: StravaActivity): SourceActivitySu
   };
 }
 
+function firstUsefulPower(...values: Array<number | undefined>): number | undefined {
+  for (const value of values) {
+    const normalized = normalizePower(value);
+    if (normalized !== undefined) {
+      return normalized;
+    }
+  }
+  return undefined;
+}
+
 function normalizePower(value?: number): number | undefined {
   if (!value || !Number.isFinite(value) || value <= 0 || value > 2000) {
     return undefined;
   }
   return value;
+}
+
+function normalizeRunCadence(value?: number): number | undefined {
+  if (!value || !Number.isFinite(value)) {
+    return undefined;
+  }
+  if (value >= 60 && value < 120) {
+    return value * 2;
+  }
+  if (value >= 120 && value <= 240) {
+    return value;
+  }
+  return undefined;
 }
 
 function isUsefulHr(value?: number): value is number {

@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
-import type { ActivityDetail, BestEffortDistance, BestEffortEntry, RecoveryNight, SyncStatus } from '../../src/types';
+import type { ActivityDetail, BestEffortDistance, BestEffortEntry, RecoveryNight, SyncStatus, WeeklyAnalysis } from '../../src/types';
+import { analyzeWeeks } from '../../src/analysis/fatigue';
 import { BEST_EFFORT_TARGETS } from '../../src/analysis/bestEfforts';
-import { recentEffortRange, RECENT_EFFORT_WINDOWS } from '../../src/analysis/bakken';
+import { inferGoldenZone, recentEffortRange, RECENT_EFFORT_WINDOWS } from '../../src/analysis/bakken';
 import type { Env } from '../env';
 import {
   clearAthleteConnection,
@@ -11,6 +12,7 @@ import {
   getAthlete,
   getCounts,
   getDateRange,
+  getDailyCheckins,
   getDailyRecoveries,
   getGymSessions,
   getStrengthSets,
@@ -21,13 +23,13 @@ import {
   getSyncState,
   getTrainingPlanDay,
   getTrainingPlanDays,
+  getWeeklyFeatures,
   patchTrainingPlanDay,
   patchActivityNote,
   setBestEffortRejection,
   TrainingPlanConflictError,
 } from '../db';
-import { observationRoutes } from '../observations';
-import { performanceRoutes } from '../performance';
+import { parsePulse, savePulse } from '../checkins';
 import {
   hasPushSubscription,
   parsePushSubscription,
@@ -48,17 +50,28 @@ import {
   HistoricalWeatherUnavailableError,
 } from '../weather';
 
+export async function loadAnalyses(env: Env): Promise<WeeklyAnalysis[]> {
+  // Always analyze the full history so personal baselines are correct.
+  const weeks = await getWeeklyFeatures(env.lydiard);
+  return analyzeWeeks(weeks);
+}
+
 export function publicRoutes(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
 
+  // Site-password gate for the human-facing read API. Only active when
+  // SITE_PASSWORD is set (so the app keeps working until you turn it on). The
+  // agent API (/api/agent/*) is a separate sub-app and is unaffected.
   app.use('*', async (c, next) => {
-    if (!c.env.SITE_PASSWORD || c.req.header('X-Lydiard-Key') !== c.env.SITE_PASSWORD) {
-      return c.json({ error: 'This training data is private. Enter the site password.' }, 401);
+    const expected = c.env.SITE_PASSWORD;
+    if (expected) {
+      const provided = c.req.header('X-Lydiard-Key') ?? '';
+      if (provided !== expected) {
+        return c.json({ error: 'This training data is private. Enter the site password.' }, 401);
+      }
     }
     await next();
   });
-  app.route('/',observationRoutes());
-  app.route('/performance',performanceRoutes);
 
   app.get('/status', async (c) => {
     const [athlete, counts, state, range] = await Promise.all([
@@ -90,6 +103,14 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     return c.json(status);
   });
 
+  app.get('/checkins', async (c) => {
+    const checkins = await getDailyCheckins(c.env.lydiard, {
+      from: normalizeFrom(c.req.query('from')),
+      to: normalizeTo(c.req.query('to')),
+    });
+    return c.json({ checkins });
+  });
+
   app.get('/recovery', async (c) => {
     const recoveries = await getDailyRecoveries(c.env.lydiard, {
       from: normalizeFrom(c.req.query('from')),
@@ -99,6 +120,28 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
       .filter((night) => night.sleepDurationMin !== undefined || night.hrvRmssdMs !== undefined)
       .map((night) => ({ day: night.day, source: night.source, sleepMin: night.sleepDurationMin, hrvMs: night.hrvRmssdMs }));
     return c.json({ nights });
+  });
+
+  app.post('/checkins', async (c) => {
+    let payload: unknown;
+    try {
+      payload = await c.req.json();
+    } catch {
+      return c.json({ error: 'Request body must be JSON.' }, 400);
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return c.json({ error: 'Request body must be an object.' }, 400);
+    }
+    const body = payload as Record<string, unknown>;
+    const day = typeof body.day === 'string' ? body.day : '';
+    const timestamp = Date.parse(`${day}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== day) {
+      return c.json({ error: 'day must be a real date in YYYY-MM-DD form.' }, 400);
+    }
+    const pulse = parsePulse(body);
+    if (pulse instanceof Error) return c.json({ error: pulse.message }, 400);
+    const checkin = await savePulse(c.env.lydiard, day, pulse, 'platform');
+    return c.json({ checkin }, 201);
   });
 
   app.get('/push/config', async (c) => c.json({
@@ -150,9 +193,8 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     const activities = await getActivities(c.env.lydiard, {
       from: normalizeFrom(c.req.query('from')),
       to: normalizeTo(c.req.query('to')),
-      lapProfiles: c.req.query('lapProfiles') === '1' && !!c.req.query('from') && !!c.req.query('to'),
     });
-    return c.json({activities:activities.map(({startLat,startLng,endLat,endLng,summaryPolyline,...summary})=>summary)});
+    return c.json({ activities });
   });
 
   app.get('/best-efforts', async (c) => {
@@ -174,7 +216,7 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     const windows = RECENT_EFFORT_WINDOWS.map((days) => {
       const range = recentEffortRange(days, now);
       const distances = rankBestEfforts(rows.filter((row) => row.start_date >= `${range.from}T00:00:00`));
-      return { days, ...range, distances, goldenZone: null };
+      return { days, ...range, distances, goldenZone: inferGoldenZone(distances) };
     });
     return c.json({ asOf: now.toISOString(), windows });
   });
@@ -407,6 +449,19 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
       }
       throw error;
     }
+  });
+
+  app.get('/weeks', async (c) => {
+    const weeks = await getWeeklyFeatures(c.env.lydiard, {
+      from: normalizeFrom(c.req.query('from')),
+      to: normalizeTo(c.req.query('to')),
+    });
+    return c.json({ weeks });
+  });
+
+  app.get('/analysis', async (c) => {
+    const analyses = await loadAnalyses(c.env);
+    return c.json({ analyses, latest: analyses[analyses.length - 1] ?? null });
   });
 
   // Owner-triggered background refresh (single-athlete app). Returns immediately.
