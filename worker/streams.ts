@@ -1,18 +1,20 @@
+import { GAP_PRESERVING_CHART } from '../src/types';
+import { measured, completeSamples } from '../src/data/sensorSeries';
 // Pure stream utilities: downsampling, line simplification, and true
 // first-half/second-half HR-pace decoupling. No runtime dependencies.
 
 import { classifyWorkout } from '../src/data/workoutEvidence';
-import type { ActivityStreams } from '../src/types';
+import type { ActivityStreams, SensorSeries } from '../src/types';
 
 export interface RawStreams {
   time?: number[];
   latlng?: Array<[number, number]>;
-  heartrate?: number[];
-  cadence?: number[];
-  power?: number[];
-  velocity_smooth?: number[];
-  altitude?: number[];
-  distance?: number[];
+  heartrate?: SensorSeries;
+  cadence?: SensorSeries;
+  power?: SensorSeries;
+  velocity_smooth?: SensorSeries;
+  altitude?: SensorSeries;
+  distance?: SensorSeries;
 }
 
 const MAX_STREAM_POINTS = 1200;
@@ -120,6 +122,7 @@ export function normalizeStreams(raw: RawStreams): ActivityStreams {
   const stride = length > MAX_STREAM_POINTS ? Math.ceil(length / MAX_STREAM_POINTS) : 1;
 
   return {
+    chartMethod: GAP_PRESERVING_CHART,
     latlng: simplifyLatLng(raw.latlng),
     timeSec: decimate(raw.time, MAX_STREAM_POINTS, stride),
     heartrate: decimate(raw.heartrate, MAX_STREAM_POINTS, stride),
@@ -132,9 +135,10 @@ export function normalizeStreams(raw: RawStreams): ActivityStreams {
 }
 
 export function decouplingEvidence(streams: ActivityStreams) {
-  const { timeSec: t, heartrate: hr, distanceM: d, altitude } = streams;
-  const method = 'speed-per-bpm-halves-v2';
-  const coverage = { samples: t?.length ?? 0, durationSec: 0 };
+  const { timeSec: t, altitude } = streams;
+  const hr = completeSamples(streams.heartrate), d = completeSamples(streams.distanceM);
+  const method = 'speed-per-bpm-halves-v3';
+  const coverage = { samples: t?.length ?? 0, durationSec: 0, terrainWindows: 0, assessedTerrainWindows: 0 };
   const missing = (reason: string, status: 'invalid' | 'unavailable' = 'unavailable') => ({
     value: null,
     status,
@@ -144,6 +148,7 @@ export function decouplingEvidence(streams: ActivityStreams) {
     firstHalf: null,
     secondHalf: null,
   });
+  if (t?.length && streams.chartMethod !== GAP_PRESERVING_CHART) return missing('chart_gap_handling_unverified');
   if (!t || !hr || !d) return missing('time_hr_or_distance_missing');
   if (t.length < 20 || hr.length !== t.length || d.length !== t.length)
     return missing('insufficient_aligned_samples');
@@ -169,8 +174,6 @@ export function decouplingEvidence(streams: ActivityStreams) {
       dt <= 0 ||
       !Number.isFinite(metres) ||
       metres < 0 ||
-      !Number.isFinite(altitude[i - 1]) ||
-      !Number.isFinite(altitude[i]) ||
       ![hr[i - 1], hr[i]].every((v) => Number.isFinite(v) && v >= 40 && v <= 240)
     ) {
       return missing('invalid_time_distance_hr_or_elevation', 'invalid');
@@ -180,7 +183,12 @@ export function decouplingEvidence(streams: ActivityStreams) {
       const distance = d[i] - d[windowStart];
       const speed = distance / (t[i] - t[windowStart]);
       if (speed < 1) return missing('pause_or_walking');
-      if (Math.abs(altitude[i] - altitude[windowStart]) / distance > 0.06) steepWindows++;
+      coverage.terrainWindows++;
+      const firstHeight = altitude[windowStart], lastHeight = altitude[i];
+      if (measured(firstHeight) && measured(lastHeight) && altitude.slice(windowStart,i+1).filter(measured).length >= 0.9*(i-windowStart+1)) {
+        coverage.assessedTerrainWindows++;
+        if (Math.abs(lastHeight - firstHeight) / distance > 0.06) steepWindows++;
+      }
       speeds.push(speed);
       windowStart = i;
     }
@@ -193,7 +201,8 @@ export function decouplingEvidence(streams: ActivityStreams) {
       half.beats += hr[i - 1] * sec;
     }
   }
-  if (steepWindows > speeds.length * 0.1) return missing('variable_terrain');
+  if (coverage.assessedTerrainWindows < coverage.terrainWindows * 0.9) return missing('insufficient_elevation_coverage');
+  if (steepWindows > coverage.assessedTerrainWindows * 0.1) return missing('variable_terrain');
   const mean = speeds.reduce((a, b) => a + b, 0) / speeds.length;
   const sd = Math.sqrt(speeds.reduce((sum, v) => sum + (v - mean) ** 2, 0) / speeds.length);
   if (sd / mean > 0.15 || speeds.some((v) => Math.abs(v / mean - 1) > 0.4)) return missing('variable_pace');

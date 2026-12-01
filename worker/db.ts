@@ -1,3 +1,5 @@
+import { GAP_PRESERVING_CHART } from '../src/types';
+import { completeSamples } from '../src/data/sensorSeries';
 import type { D1Database } from '@cloudflare/workers-types';
 import type {
   ActivityLap,
@@ -363,7 +365,7 @@ export async function weeklyRuns(db: D1Database, first: string, last: string): P
     SELECT id, name, sport_type AS type, start_date AS date,
       substr(coalesce(nullif(start_date_local,''),start_date),1,10) AS localDay,
       distance_km AS distanceKm,moving_time_s AS movingTimeSec,elapsed_time_s AS elapsedTimeSec,
-      elevation_gain_m AS elevationGainM,eligible_decoupling_pct AS decouplingPct,
+      elevation_gain_m AS elevationGainM,CASE WHEN s.chart_method='${GAP_PRESERVING_CHART}' THEN eligible_decoupling_pct END AS decouplingPct,
       decoupling_pct AS historicalDecouplingPct,s.laps AS lapsJson
     FROM activities a LEFT JOIN activity_streams s ON a.id=s.activity_id
     WHERE ${localWeekSql} BETWEEN ? AND ? AND ${runningTypeSql}
@@ -2482,17 +2484,18 @@ export async function saveStreams(
   streams: ActivityStreams,
   decouplingPct: number | undefined,
 ): Promise<void> {
+  const chartMethod=streams.chartMethod===GAP_PRESERVING_CHART?GAP_PRESERVING_CHART:null;
   const pointCount = streams.timeSec?.length ?? streams.latlng?.length ?? 0;
   await db.batch([
     db
       .prepare(
-        `INSERT INTO activity_streams (activity_id, latlng, time_s, heartrate, cadence, power, velocity, altitude, distance_m, laps, point_count, fetched_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+        `INSERT INTO activity_streams (activity_id, latlng, time_s, heartrate, cadence, power, velocity, altitude, distance_m, laps, point_count, fetched_at,chart_method)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(activity_id) DO UPDATE SET
            latlng=COALESCE(excluded.latlng,activity_streams.latlng), time_s=excluded.time_s, heartrate=excluded.heartrate, cadence=excluded.cadence,
            power=excluded.power, velocity=excluded.velocity, altitude=excluded.altitude, distance_m=excluded.distance_m,
            laps=COALESCE(excluded.laps, activity_streams.laps),
-           point_count=excluded.point_count, fetched_at=excluded.fetched_at`,
+           chart_method=excluded.chart_method, point_count=excluded.point_count, fetched_at=excluded.fetched_at`,
       )
       .bind(
         activityId,
@@ -2507,10 +2510,11 @@ export async function saveStreams(
         jsonOrNull(streams.laps),
         pointCount,
         new Date().toISOString(),
+        chartMethod,
       ),
     db
       .prepare('UPDATE activities SET has_streams = 1, eligible_decoupling_pct = ?2, updated_at = ?3 WHERE id = ?1')
-      .bind(activityId, decouplingPct ?? null, new Date().toISOString()),
+      .bind(activityId, chartMethod ? decouplingPct ?? null : null, new Date().toISOString()),
   ]);
   const activity = await getActivity(db, activityId);
   if (activity) {
@@ -2531,7 +2535,7 @@ async function replaceActivityBestEfforts(
     distanceKm: activity.distanceKm,
     movingTimeSec: activity.movingTimeSec,
     timeSec: streams.timeSec,
-    distanceM: streams.distanceM,
+    distanceM: completeSamples(streams.distanceM),
   });
   const computedAt = new Date().toISOString();
   await db.batch([
@@ -2589,6 +2593,7 @@ export async function getStreams(db: D1Database, activityId: string): Promise<Ac
     return null;
   }
   return {
+    chartMethod: row.chart_method === GAP_PRESERVING_CHART ? GAP_PRESERVING_CHART : null,
     latlng: parseJson(row.latlng),
     timeSec: parseJson(row.time_s),
     heartrate: parseJson(row.heartrate),

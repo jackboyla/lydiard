@@ -235,15 +235,21 @@ export interface TrainingPlanDay {
   updatedAt: string;
 }
 
+export type SensorSeries = Array<number | null>;
+
+export const GAP_PRESERVING_CHART = 'observed-decimation-v1';
+export const LEGACY_CHART_WARNING = 'Legacy chart: earlier imports could fill missing readings from nearby samples. Sensor coverage is unverified.';
+
 export interface ActivityStreams {
+  chartMethod?: typeof GAP_PRESERVING_CHART | null;
   latlng?: Array<[number, number]>;
   timeSec?: number[];
-  heartrate?: number[];
-  cadence?: number[];
-  power?: number[];
-  velocity?: number[];
-  altitude?: number[];
-  distanceM?: number[];
+  heartrate?: SensorSeries;
+  cadence?: SensorSeries;
+  power?: SensorSeries;
+  velocity?: SensorSeries;
+  altitude?: SensorSeries;
+  distanceM?: SensorSeries;
   laps?: ActivityLap[];
 }
 

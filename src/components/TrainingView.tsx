@@ -1,3 +1,4 @@
+import { completeSamples } from '../data/sensorSeries';
 import { GymSessionEditor } from './GymSessionEditor';
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
@@ -1424,10 +1425,10 @@ function ActivityDetailPage({
     distanceKm: detail.distanceKm,
     movingTimeSec: detail.movingTimeSec,
     timeSec: detail.streams?.timeSec,
-    distanceM: detail.streams?.distanceM,
+    distanceM: completeSamples(detail.streams?.distanceM),
   }) : [];
   const powerPeaks = detail?.streams
-    ? powerPeakEfforts({ timeSec: detail.streams.timeSec, powerWatts: detail.streams.power })
+    ? powerPeakEfforts({ timeSec: detail.streams.timeSec, powerWatts: completeSamples(detail.streams.power) })
     : [];
   const runKind = classifyRun(session);
   const plannedText = planDay?.plannedText.trim() || planDay?.legacyPlannedText.trim();
@@ -2523,7 +2524,7 @@ function formatLoadSource(source: string): string {
 
 function splitPaces(detail: ActivityDetail): { first: number; second: number } | undefined {
   const time = detail.streams?.timeSec;
-  const distance = detail.streams?.distanceM;
+  const distance = completeSamples(detail.streams?.distanceM);
   if (!time || !distance) {
     return undefined;
   }
@@ -2551,7 +2552,7 @@ function splitPaces(detail: ActivityDetail): { first: number; second: number } |
 
 function buildHrZoneTotals(detail: ActivityDetail, zones: TrainingZone[]): HrZoneTotal[] | undefined {
   const time = detail.streams?.timeSec;
-  const heartRate = detail.streams?.heartrate;
+  const heartRate = completeSamples(detail.streams?.heartrate);
   if (!time || !heartRate || !zones.some((zone) => zone.hrMin || zone.hrMax)) {
     return undefined;
   }

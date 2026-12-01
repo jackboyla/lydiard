@@ -406,9 +406,9 @@ function buildContinuousPaceTrace(detail: ActivityDetail | null): Array<{ distan
   const stride = Math.max(1, Math.ceil(count / 500));
   const points: Array<{ distanceKm: number; paceSecPerKm: number }> = [];
   for (let index = stride; index < count; index += stride) {
-    const distanceKm = distance[index] / 1000;
+    const distanceKm = (distance[index] ?? NaN) / 1000;
     const speed = velocity?.[index];
-    const deltaDistance = distance[index] - distance[Math.max(0, index - stride)];
+    const deltaDistance = (distance[index] ?? NaN) - (distance[Math.max(0, index - stride)] ?? NaN);
     const deltaTime = time ? time[index] - time[Math.max(0, index - stride)] : 0;
     const paceSecPerKm = speed && speed > 0.2 ? 1000 / speed : deltaDistance > 0 && deltaTime > 0 ? deltaTime / (deltaDistance / 1000) : 0;
     if (Number.isFinite(distanceKm) && Number.isFinite(paceSecPerKm) && paceSecPerKm >= 90 && paceSecPerKm <= 720) {
@@ -427,18 +427,18 @@ export function buildDistanceHeartRatePoints(detail: ActivityDetail | null): Dis
   const stride = Math.max(1, Math.ceil(count / 700));
   const points: DistanceHeartRatePoint[] = [];
   for (let index = 0; index < count; index += stride) {
-    const distanceKm = distance[index] / 1000;
+    const distanceKm = (distance[index] ?? NaN) / 1000;
     const bpm = heartRate[index];
-    if (Number.isFinite(distanceKm) && distanceKm >= 0 && Number.isFinite(bpm) && bpm >= 40 && bpm <= 240) {
+    if (Number.isFinite(distanceKm) && distanceKm >= 0 && bpm !== null && Number.isFinite(bpm) && bpm >= 40 && bpm <= 240) {
       points.push({ distanceKm, heartRate: bpm });
     }
   }
   const finalIndex = count - 1;
-  const finalDistanceKm = distance[finalIndex] / 1000;
+  const finalDistanceKm = (distance[finalIndex] ?? NaN) / 1000;
   const finalHeartRate = heartRate[finalIndex];
   if (
     Number.isFinite(finalDistanceKm) &&
-    Number.isFinite(finalHeartRate) &&
+    finalHeartRate !== null && Number.isFinite(finalHeartRate) &&
     finalHeartRate >= 40 &&
     finalHeartRate <= 240 &&
     points.at(-1)?.distanceKm !== finalDistanceKm
@@ -457,18 +457,18 @@ export function buildDistancePowerPoints(detail: ActivityDetail | null): Distanc
   const stride = Math.max(1, Math.ceil(count / 700));
   const points: DistancePowerPoint[] = [];
   for (let index = 0; index < count; index += stride) {
-    const distanceKm = distance[index] / 1000;
+    const distanceKm = (distance[index] ?? NaN) / 1000;
     const watts = power[index];
-    if (Number.isFinite(distanceKm) && distanceKm >= 0 && Number.isFinite(watts) && watts > 0 && watts <= 2000) {
+    if (Number.isFinite(distanceKm) && distanceKm >= 0 && watts !== null && Number.isFinite(watts) && watts > 0 && watts <= 2000) {
       points.push({ distanceKm, power: watts });
     }
   }
   const finalIndex = count - 1;
-  const finalDistanceKm = distance[finalIndex] / 1000;
+  const finalDistanceKm = (distance[finalIndex] ?? NaN) / 1000;
   const finalPower = power[finalIndex];
   if (
     Number.isFinite(finalDistanceKm) &&
-    Number.isFinite(finalPower) &&
+    finalPower !== null && Number.isFinite(finalPower) &&
     finalPower > 0 &&
     finalPower <= 2000 &&
     points.at(-1)?.distanceKm !== finalDistanceKm
@@ -491,10 +491,11 @@ function summarizeDistanceStream(
   let maximum = -Infinity;
   for (let index = 0; index < count; index += 1) {
     const value = values[index];
+    if (value === null) continue;
     const valid = metric === 'heartRate'
       ? Number.isFinite(value) && value >= 40 && value <= 240
       : Number.isFinite(value) && value > 0 && value <= 2000;
-    if (!Number.isFinite(distance[index]) || distance[index] < 0 || !valid) continue;
+    if (!Number.isFinite(distance[index]) || (distance[index] ?? NaN) < 0 || !valid) continue;
     total += value;
     validCount += 1;
     maximum = Math.max(maximum, value);

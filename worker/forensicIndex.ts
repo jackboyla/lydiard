@@ -1,3 +1,4 @@
+import { GAP_PRESERVING_CHART } from '../src/types';
 import { classifyWorkout } from '../src/data/workoutEvidence';
 import type { ActivityLap } from '../src/types';
 import { bad, numeric, page, range, type EvidenceContext } from './evidencePage';
@@ -6,7 +7,7 @@ import { channelColumns } from './forensicStreams';
 const streamFlags = Object.entries(channelColumns)
   .map(
     ([name, col]) =>
-      `(s.${col} IS NOT NULL AND json_array_length(s.${col})>0 AND json_array_length(s.${col})=json_array_length(s.time_s)) AS has_${name}`,
+      `(s.${col} IS NOT NULL AND json_array_length(s.${col})>0 AND json_array_length(s.${col})=json_array_length(s.time_s) AND EXISTS (SELECT 1 FROM json_each(s.${col}) WHERE type IN ('integer','real'))) AS has_${name}`,
   )
   .join(',');
 export async function activityIndex(c: EvidenceContext, quality = false) {
@@ -53,7 +54,7 @@ export async function activityIndex(c: EvidenceContext, quality = false) {
       where,
       args,
       select: `a.id,a.name,a.start_date,a.start_date_local,a.sport_type,a.distance_km,a.moving_time_s,a.elapsed_time_s,
-    a.average_heartrate,a.max_heartrate,a.average_speed,a.average_cadence_spm,a.elevation_gain_m,a.average_watts,f.declared_workout_type AS intent,s.laps,${streamFlags}`,
+    a.average_heartrate,a.max_heartrate,a.average_speed,a.average_cadence_spm,a.elevation_gain_m,a.average_watts,s.chart_method AS chartMethod,f.declared_workout_type AS intent,s.laps,${streamFlags}`,
     },
     50,
   );
@@ -73,6 +74,8 @@ export async function activityIndex(c: EvidenceContext, quality = false) {
         missingChannels,
         lapCount: laps.length,
         warnings: [
+          ...(String(row.id).startsWith('garmin-') && row.chartMethod!==GAP_PRESERVING_CHART?['legacy_summary_may_include_import_defaults']:[]),
+          ...(channels.length && row.chartMethod!==GAP_PRESERVING_CHART?['legacy_chart_gap_handling_unverified']:[]),
           ...(!laps.length ? ['recorded_laps_missing'] : []),
           ...(channels.length ? [] : ['aligned_display_channels_missing']),
         ],

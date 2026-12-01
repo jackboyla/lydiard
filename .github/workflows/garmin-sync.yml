@@ -11,6 +11,10 @@ on:
       from:
         description: First local date for a historical archive import
         required: false
+      cache_only:
+        description: Rebuild a dated range from the existing encrypted archive
+        type: boolean
+        default: false
       until:
         description: Exclusive end date for a historical archive import
         required: false
@@ -81,9 +85,21 @@ jobs:
           key: garmin-health-${{ github.repository_id }}-${{ github.run_id }}
           restore-keys: |
             garmin-health-${{ github.repository_id }}-
+      - name: Select cached source range
+        if: inputs.cache_only
+        env:
+          FROM_DAY: ${{ inputs.from }}
+          UNTIL_DAY: ${{ inputs.until }}
+        run: |
+          [[ "$FROM_DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$UNTIL_DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$FROM_DAY" < "$UNTIL_DAY" ]]
+          test -s garmin_data.db && test -d garmin_files/storage
+          echo "GARMIN_IMPORT_FROM=$FROM_DAY" >> "$GITHUB_ENV"
+          echo "GARMIN_IMPORT_TO=$UNTIL_DAY" >> "$GITHUB_ENV"
       - name: Install Garmin health CLI
+        if: ${{ !inputs.cache_only }}
         run: python -m pip install garmin-health-data==2.11.2
       - name: Extract Garmin health database
+        if: ${{ !inputs.cache_only }}
         run: |
           if [ "$GARMIN_SCHEDULE" = "17 6 * * *" ]; then
             DEFAULT_INCREMENTAL_DAYS=45
@@ -177,6 +193,7 @@ jobs:
           LYDIARD_INGEST_KEY: ${{ secrets.LYDIARD_INGEST_KEY }}
           LYDIARD_BASE_URL: ${{ vars.LYDIARD_BASE_URL }}
       - name: Encrypt Garmin account and source archive
+        if: ${{ !inputs.cache_only }}
         env:
           CACHE_PASSWORD: ${{ secrets.GARMIN_CACHE_PASSPHRASE }}
         run: |
@@ -188,12 +205,13 @@ jobs:
               --compress-algo none --output garmin-cache.gpg 3<<<"$CACHE_PASSWORD"
           gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt garmin-cache.gpg 3<<<"$CACHE_PASSWORD" | tar --zstd -tf - >/dev/null
       - name: Save encrypted Garmin cache
+        if: ${{ !inputs.cache_only }}
         uses: actions/cache/save@v4
         with:
           path: garmin-cache.gpg
           key: garmin-private-${{ github.repository_id }}-${{ github.run_id }}
       - name: Remove superseded Garmin caches
-        if: success()
+        if: ${{ success() && !inputs.cache_only }}
         env:
           GH_TOKEN: ${{ github.token }}
           CURRENT_CACHE_KEY: garmin-private-${{ github.repository_id }}-${{ github.run_id }}

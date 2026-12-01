@@ -1,3 +1,5 @@
+import { GAP_PRESERVING_CHART } from '../src/types';
+import { completeSamples } from '../src/data/sensorSeries';
 import { getStreams, runningTypeSql } from './db';
 import { bad, numeric, page, type EvidenceContext } from './evidencePage';
 import { classifyWorkout } from '../src/data/workoutEvidence';
@@ -31,7 +33,7 @@ export function comparableSegments(s: ActivityStreams, criteria: Controls) {
     const first = i;
     while (i < t.length - 1 && t[i] - t[first] < 300) i++;
     const elapsed = t[i] - t[first],
-      distance = d[i] - d[first];
+      distance = (d[i] ?? NaN) - (d[first] ?? NaN);
     if (
       !Number.isFinite(elapsed) ||
       elapsed < 300 ||
@@ -48,7 +50,7 @@ export function comparableSegments(s: ActivityStreams, criteria: Controls) {
       watts = 0;
     for (let j = first + 1; j <= i; j++) {
       const dt = t[j] - t[j - 1],
-        dd = d[j] - d[j - 1];
+        dd = (d[j] ?? NaN) - (d[j - 1] ?? NaN);
       if (
         !(
           dt > 0 &&
@@ -76,7 +78,7 @@ export function comparableSegments(s: ActivityStreams, criteria: Controls) {
     }
     const meanHr = hrTime === elapsed ? hr / elapsed : null,
       meanWatts = wattsTime === elapsed ? watts / elapsed : null;
-    const heights = s.altitude?.length === t.length ? s.altitude.slice(first, i + 1) : null;
+    const heights = completeSamples(s.altitude?.length === t.length ? s.altitude.slice(first, i + 1) : undefined);
     const gradePct = heights?.every((v) => Number.isFinite(v))
       ? (100 * (heights.at(-1)! - heights[0])) / distance
       : null;
@@ -190,7 +192,7 @@ export async function comparableRuns(c: EvidenceContext) {
       )
         continue;
     }
-    if (streams)
+    if (streams?.chartMethod===GAP_PRESERVING_CHART)
       for (const segment of comparableSegments(streams, criteria))
         records.push({ activityId: a.id, startDate: a.start_date, ...segment });
   }
@@ -203,6 +205,7 @@ export async function comparableRuns(c: EvidenceContext) {
       routeActivityId
         ? 'Route filter: geometric length within 5% and 21 ordered distance fractions within 100 m of the reference. This checks whole-route similarity on simplified GPS.'
         : 'No route matching requested.',
+      'Legacy charts with unverified gap handling are excluded.',
       'Each page examines up to eight runs. An empty page can have a next cursor.',
       'Segments use five minutes of steady movement. Every distance increment must be within 35% of mean speed. Gaps over 15 s and detected interval/stride sessions are excluded.',
       'Bounds apply to time-weighted mean HR and power. Grade filtering uses absolute vertical travel divided by distance. Weather and device equivalence are unverified.',

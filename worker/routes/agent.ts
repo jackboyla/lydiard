@@ -1,3 +1,4 @@
+import { GAP_PRESERVING_CHART, LEGACY_CHART_WARNING } from '../../src/types';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { Env } from '../env';
@@ -116,7 +117,8 @@ export function agentRoutes() {
     const id = c.req.param('id');
     if (!(await getActivity(c.env.lydiard, id))) return c.json({ error: 'Activity not found.' }, 404);
     const streams = (await getStreams(c.env.lydiard, id)) ?? {},
-      laps = enrichLaps(streams.laps ?? [], streams);
+      verified = streams.chartMethod===GAP_PRESERVING_CHART,
+      laps = enrichLaps(streams.laps ?? [], verified ? streams : {});
     const classification = classifyWorkout(laps);
     let firstSpeed: number | null = null,
       previousSpeed: number | null = null;
@@ -135,8 +137,10 @@ export function agentRoutes() {
         }
         return { ...l, role, changeFromFirstPct, changeFromPreviousPct };
       }),
+      chartMethod:streams.chartMethod??null,
       decoupling: decouplingEvidence(streams),
       limitations: [
+        ...(!verified && streams.timeSec?.length?[LEGACY_CHART_WARNING]:[]),
         'Timer paused is elapsed minus recorded timer time. Slow movement totals sampled intervals above 0 and up to 2 m/s; this speed range includes walking and slow running. Sampled peaks can miss short spikes.',
         'Elevation and cadence use decimated samples within cumulative recorded elapsed lap times. Net grade uses endpoint elevation change divided by lap distance. Gain/loss include sensor noise.',
       ],
@@ -152,7 +156,7 @@ export function agentRoutes() {
     if (!activity) return c.json({ error: 'Activity not found.' }, 404);
     const { summaryPolyline, startLat, startLng, endLat, endLng, decouplingPct, ...summary } = activity;
     const [stored, feedback, sources, intent] = await Promise.all([
-      db.prepare('SELECT laps FROM activity_streams WHERE activity_id=?').bind(id).first<{ laps: string | null }>(),
+      db.prepare('SELECT laps,chart_method FROM activity_streams WHERE activity_id=?').bind(id).first<{ laps: string | null;chart_method:string|null }>(),
       getEvidenceFeedback(db, id),
       listActivitySources(c.env, id),
       db
@@ -165,6 +169,7 @@ export function agentRoutes() {
     const laps = JSON.parse(stored?.laps ?? '[]');
     return c.json({
       ...summary,
+      chartMethod:stored?.chart_method??null,
       summaryProvenance: {
         provider: id.startsWith('garmin-') ? 'Garmin import' : 'see source archive',
         relativeEffort:
@@ -183,6 +188,7 @@ export function agentRoutes() {
       linkedPlans: intent.results,
       sources,
       warnings: [
+        ...(stored && stored.chart_method!==GAP_PRESERVING_CHART?[LEGACY_CHART_WARNING]:[]),
         ...(!sources.length ? ['original_archive_unavailable'] : []),
         ...(!laps.length ? ['recorded_laps_missing'] : []),
       ],

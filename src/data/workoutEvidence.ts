@@ -1,3 +1,4 @@
+import { measured, completeSamples } from './sensorSeries';
 import type { ActivityLap, ActivityStreams } from '../types';
 
 type Role = 'work' | 'stride' | 'recovery' | 'warmup' | 'cooldown' | 'unclassified';
@@ -82,9 +83,9 @@ export function enrichLaps(
       .every((stamp, i) => stamp > t[begin + i] && stamp - t[begin + i] <= 15);
     const covered =
       start !== null && stop !== null && indices >= 2 && contiguous && t[point - 1] - t[begin] >= 0.8 * (stop - start);
-    const heights = covered && alt?.length === t.length ? alt.slice(begin, point) : [];
+    const heights = completeSamples(covered && alt?.length === t.length ? alt.slice(begin, point) : undefined) ?? [];
     const cadences =
-      covered && cad?.length === t.length ? cad.slice(begin, point).filter((v) => Number.isFinite(v) && v > 0) : [];
+      covered && cad?.length === t.length ? cad.slice(begin, point).filter((v): v is number => measured(v) && v > 0) : [];
     const validHeights = heights.length >= 2 && heights.every((v) => Number.isFinite(v));
     let gain = 0,
       loss = 0;
@@ -93,14 +94,14 @@ export function enrichLaps(
       gain += Math.max(d, 0);
       loss += Math.max(-d, 0);
     }
-    const peak = (recorded: number | undefined, series: number[] | undefined) => {
+    const peak = (recorded: number | undefined, series: (number | null)[] | undefined) => {
       if (recorded !== undefined && Number.isFinite(recorded)) return { value: recorded, source: 'recorded lap' };
-      const samples = covered && series?.length === t.length ? series.slice(begin, point) : [];
+      const samples = completeSamples(covered && series?.length === t.length ? series.slice(begin, point) : undefined) ?? [];
       if (!samples.length || !samples.every((v) => Number.isFinite(v) && v >= 0))
         return { value: null, source: 'unavailable' };
       return { value: Math.max(...samples), source: 'display samples' };
     };
-    const velocity = covered && s.velocity?.length === t.length ? s.velocity.slice(begin, point) : [];
+    const velocity = completeSamples(covered && s.velocity?.length === t.length ? s.velocity.slice(begin, point) : undefined) ?? [];
     const validVelocity = velocity.length >= 2 && velocity.every((v) => Number.isFinite(v) && v >= 0);
     let slowMovingSec = 0;
     for (let i = 1; i < velocity.length; i++)

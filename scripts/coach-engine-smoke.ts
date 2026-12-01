@@ -17,7 +17,7 @@ import {
 } from '../src/analysis/coachEngine';
 import { buildLoadForecast, estimatePlannedStress } from '../src/analysis/loadForecast';
 import type { StoredPlannedSession } from '../src/data/coachTypes';
-import { decouplingEvidence } from '../worker/streams';
+import { decouplingEvidence, normalizeStreams } from '../worker/streams';
 import { buildImportedTrainingFromActivities } from '../src/data/deriveWeekly';
 
 const weeklyRuns = [0, 7, 14, 21, 56, 63, 70, 77, 84].map((day, index) => ({
@@ -37,8 +37,22 @@ assert(!('thresholdPaceSecPerKm' in derivedWeeks[0]), 'weekly summaries do not i
 
 const time = Array.from({length: 1201}, (_,i) => i);
 const continuous = {timeSec:time,distanceM:time.map(t=>t*3),altitude:time.map(()=>20)};
-const signedDrift = decouplingEvidence({...continuous,heartrate:time.map(t=>t<600 ? 155 : 150)});
+const stableRun = {...continuous,heartrate:time.map(t=>t<600 ? 155 : 150)};
+assert(decouplingEvidence(stableRun).reason === 'chart_gap_handling_unverified', 'legacy chart filling cannot establish drift');
+const signedDrift = decouplingEvidence({...stableRun,chartMethod:'observed-decimation-v1'});
 assert(signedDrift.value === -3.3, 'a declining HR at constant speed retains negative decoupling');
+const sparse = normalizeStreams({
+  time: [0, 1, 2, 3], altitude: [null, 0, null, 2], velocity_smooth: [1, null, 0, 1],
+});
+assert(JSON.stringify(sparse.altitude) === '[null,0,null,2]' &&
+  JSON.stringify(sparse.velocity) === '[1,null,0,1]', 'aligned chart samples preserve gaps and measured zeros');
+const gapRun = {...stableRun, chartMethod: 'observed-decimation-v1' as const};
+assert(decouplingEvidence({...gapRun, altitude: time.map(t=>t===60 ? null : 20)}).value === -3.3,
+  'one missing elevation endpoint leaves the other measured terrain windows usable');
+assert(decouplingEvidence({...gapRun, altitude: time.map(t=>t%2 ? null : 20)}).reason === 'insufficient_elevation_coverage',
+  'sparse elevation cannot establish flat terrain');
+assert(decouplingEvidence({...gapRun, heartrate: time.map(t=>t===10 ? null : 150)}).value === null,
+  'a missing heart rate cannot establish drift');
 const weeksWithDrift = buildImportedTrainingFromActivities([
   {...weeklyRuns[0],decouplingPct:signedDrift.value!},{...weeklyRuns[1],decouplingPct:0},
 ], 'garmin','fixture').weeks;

@@ -1,3 +1,4 @@
+import { GAP_PRESERVING_CHART } from '../types';
 import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { mutationJson, saveActivityNote, savePlanDay } from '../data/api';
 import type {
@@ -243,6 +244,7 @@ function ActivityRecord({ id }: { id: string }) {
         Mean HR {num(d.averageHeartRate)} bpm · Mean power {num(d.averageWatts)} W · Cadence {num(d.averageCadenceSpm)}{' '}
         spm · Ascent {num(d.elevationGainM)} m
       </p>
+      {id.startsWith('garmin-') && d.streams?.chartMethod!==GAP_PRESERVING_CHART && <small>Earlier Garmin summaries could substitute defaults for missing measurements. Check the original activity before using its averages.</small>}
       {/^(garmin-)?[0-9]+$/.test(id) && (
         <p>
           <a

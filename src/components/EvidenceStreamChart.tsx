@@ -1,3 +1,4 @@
+import { GAP_PRESERVING_CHART, LEGACY_CHART_WARNING } from '../types';
 import { useState } from 'react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, Brush, CartesianGrid } from 'recharts';
 import type { ActivityDetail } from '../types';
@@ -42,8 +43,9 @@ export default function EvidenceStreamChart({ detail }: { detail: ActivityDetail
   return (
     <section>
       <h3>Workout chart</h3>
+      {streams.chartMethod!==GAP_PRESERVING_CHART && <p>{LEGACY_CHART_WARNING}</p>}
       <label>
-        Recorded channel
+        Chart channel
         <select value={channel} onChange={(e) => setPicked(e.target.value as Channel)}>
           {keys.map((k) => (
             <option key={k} value={k}>
@@ -72,6 +74,7 @@ export default function EvidenceStreamChart({ detail }: { detail: ActivityDetail
               stroke="#e0b56d"
               strokeWidth={2}
               dot={false}
+              connectNulls={false}
               isAnimationActive={false}
             />
             <Brush dataKey="time" height={24} tickFormatter={clockTime} stroke="#777" fill="#222" />

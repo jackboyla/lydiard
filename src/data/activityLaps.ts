@@ -1,3 +1,4 @@
+import { completeSamples } from './sensorSeries';
 import type { ActivityDetail, ActivityLap, LapProfilePoint } from '../types';
 
 export type ActivityLapZoneKey = 'recovery' | 'easy' | 'steady' | 'threshold' | 'high-intensity' | 'strides';
@@ -147,7 +148,7 @@ function recordedLapView(
 
 export function buildDerivedKilometreLaps(detail: ActivityDetail, thresholdPaceSecPerKm: number): ActivityLapView[] {
   const time = detail.streams?.timeSec;
-  const distance = detail.streams?.distanceM;
+  const distance = completeSamples(detail.streams?.distanceM);
   if (!time || !distance || Math.min(time.length, distance.length) < 3) return [];
   const startDistance = firstFinite(distance);
   const endDistance = lastFinite(distance);
@@ -173,7 +174,7 @@ function buildKilometreSplitsForRange(
   rangeEndM: number,
 ): ActivityLapView[] {
   const time = detail.streams?.timeSec;
-  const distance = detail.streams?.distanceM;
+  const distance = completeSamples(detail.streams?.distanceM);
   if (!time || !distance || Math.min(time.length, distance.length) < 3) return [];
   const streamStartDistance = firstFinite(distance);
   if (streamStartDistance === undefined || rangeEndM - rangeStartM < 200) return [];
@@ -222,8 +223,8 @@ function elevationChangeForRange(
   startOffsetM: number,
   endOffsetM: number,
 ): number | undefined {
-  const distance = detail.streams?.distanceM;
-  const altitude = detail.streams?.altitude;
+  const distance = completeSamples(detail.streams?.distanceM);
+  const altitude = completeSamples(detail.streams?.altitude);
   if (!distance || !altitude || Math.min(distance.length, altitude.length) < 2) return undefined;
   const firstDistance = firstFinite(distance);
   if (firstDistance === undefined) return undefined;
@@ -275,7 +276,7 @@ function timeAtDistance(time: number[], distance: number[], targetM: number): nu
 
 function weightedAverageStream(
   time: number[],
-  values: number[] | undefined,
+  values: (number | null)[] | undefined,
   startTime: number,
   endTime: number,
   sanitize: (value: unknown) => number | undefined,
@@ -298,7 +299,7 @@ function weightedAverageStream(
 
 function maxStream(
   time: number[],
-  values: number[] | undefined,
+  values: (number | null)[] | undefined,
   startTime: number,
   endTime: number,
   sanitize: (value: unknown) => number | undefined,

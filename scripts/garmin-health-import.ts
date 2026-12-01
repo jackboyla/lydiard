@@ -414,15 +414,20 @@ async function loadStreams(activityId: number, startTimestamp: string): Promise<
     })
     .filter((point): point is [number, number] => Boolean(point));
 
+  // The recorder and developer may both report power. Keep one channel for the entire timeline.
+  const nativePower = metrics.map(row=>finiteNumber(row.power));
+  const developerPower = metrics.map(row=>finiteNumber(row.developer_power));
+  const power = nativePower.filter(v=>v !== undefined).length >= developerPower.filter(v=>v !== undefined).length
+    ? nativePower : developerPower;
+
   return normalizeStreams({
     time,
     latlng,
-    heartrate: completeSeries(metrics.map((row) => usefulHr(row.heart_rate))),
-    velocity_smooth: completeSeries(metrics.map((row) => finiteNumber(row.enhanced_speed ?? row.speed))),
-    altitude: completeSeries(metrics.map((row) => finiteNumber(row.enhanced_altitude ?? row.altitude))),
-    distance: completeSeries(metrics.map((row) => finiteNumber(row.distance_m))),
-    power: completeSeries(metrics.map((row) => finiteNumber(row.power))) ??
-      completeSeries(metrics.map((row) => finiteNumber(row.developer_power))),
+    heartrate: observedSeries(metrics.map((row) => usefulHr(row.heart_rate))),
+    velocity_smooth: observedSeries(metrics.map((row) => finiteNumber(row.enhanced_speed ?? row.speed))),
+    altitude: observedSeries(metrics.map((row) => finiteNumber(row.enhanced_altitude ?? row.altitude))),
+    distance: observedSeries(metrics.map((row) => finiteNumber(row.distance_m))),
+    power: observedSeries(power),
   });
 }
 
@@ -547,9 +552,8 @@ function coordinate(value: number | null): number | undefined {
   return Math.abs(n) <= 180 ? n : (n * 180) / 2147483648;
 }
 
-// The compact chart format has no gap markers. A partial channel remains in the raw archive.
-function completeSeries(values: Array<number | undefined>): number[] | undefined {
-  return values.length && values.every((value): value is number => value !== undefined) ? values : undefined;
+function observedSeries(values: Array<number | undefined>) {
+  return values.some(value => value !== undefined) ? values.map(value => value ?? null) : undefined;
 }
 
 function utcIso(value: string): string {

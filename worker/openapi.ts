@@ -49,6 +49,7 @@ const activity = object({
   average_heartrate: nullableNumber,
   average_watts: nullableNumber,
   classification: string,
+  chartMethod: {type:['string','null']},
   intent: { type: ['string', 'null'] },
   channels: textArray,
   missingChannels: textArray,
@@ -165,6 +166,7 @@ const operations: Operation[] = [
       activityId: string,
       status: string,
       resolution: string,
+      chartMethod:{type:['string','null']},
       records: array(
         object({
           timeSec: nullableNumber,
@@ -200,6 +202,7 @@ const operations: Operation[] = [
         limitations: textArray,
         method: string,
       }),
+      chartMethod:{type:['string','null']},
       boundarySource: string,
       laps: array(lap),
       decoupling: row,

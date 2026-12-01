@@ -1,3 +1,4 @@
+import { GAP_PRESERVING_CHART, LEGACY_CHART_WARNING } from '../src/types';
 import type { ReadableStream } from '@cloudflare/workers-types';
 import { getActivity, getStreams } from './db';
 import { bad, numeric, type EvidenceContext } from './evidencePage';
@@ -169,6 +170,7 @@ export async function activityStreams(c: EvidenceContext) {
   const s = await getStreams(c.env.lydiard, id),
     t = s?.timeSec ?? [];
   const aligned = (k: Channel) => !!t.length && s?.[k]?.length === t.length;
+  const availableChannels = (Object.keys(channelColumns) as Channel[]).filter(k=>aligned(k) && s![k]!.some(Number.isFinite));
   const records = [];
   let i = offset;
   for (; i < t.length; i++) {
@@ -187,13 +189,15 @@ export async function activityStreams(c: EvidenceContext) {
   return c.json({
     activityId: id,
     status: t.length ? 'available' : 'unavailable',
+    chartMethod:s?.chartMethod??null,
     resolution,
     units: channelUnits,
     records,
     startDate: activity.startDate,
-    availableChannels: Object.keys(channelColumns).filter((k) => aligned(k as Channel)),
+    availableChannels,
     nextCursor: i < t.length ? String(i) : null,
     limitations: [
+      ...(t.length && s?.chartMethod!==GAP_PRESERVING_CHART?[LEGACY_CHART_WARNING]:[]),
       'Stored samples were decimated. Time is elapsed seconds; independently simplified GPS is excluded. Missing or misaligned channels are null.',
     ],
   });

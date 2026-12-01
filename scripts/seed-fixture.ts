@@ -1,3 +1,4 @@
+import { completeSamples } from '../src/data/sensorSeries';
 // Generates local D1 seed SQL: an athlete, ~12 weeks of run activities with
 // encoded route polylines, weekly_features derived by the REAL pipeline, and one
 // streamed activity. Usage:
@@ -220,7 +221,7 @@ lines.push(
     `${q(JSON.stringify(streams.cadence))}, ${q(JSON.stringify(streams.power))}, ${q(JSON.stringify(streams.velocity))}, ${q(JSON.stringify(streams.altitude))}, ` +
     `${q(JSON.stringify(streams.distanceM))}, ${q(JSON.stringify(laps))}, ${streams.latlng?.length ?? time.length}, ${q(now)});`,
 );
-for (const group of bestEffortsForActivity({ ...latest, timeSec: streams.timeSec, distanceM: streams.distanceM })) {
+for (const group of bestEffortsForActivity({ ...latest, timeSec: streams.timeSec, distanceM: completeSamples(streams.distanceM) })) {
   const effort = group.efforts[0];
   lines.push(
     `INSERT INTO activity_best_efforts (activity_id, distance_label, distance_km, seconds, pace_sec_per_km, source, segment_start_sec, segment_end_sec, computed_at) VALUES (` +
