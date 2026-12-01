@@ -189,5 +189,5 @@ function positiveInteger(value: unknown): number | undefined {
 
 function heartRate(value: unknown): number | undefined {
   const number = finiteNumber(value);
-  return number !== undefined && number >= 40 && number <= 240 ? number : undefined;
+  return number !== undefined && number > 0 && number < 255 ? number : undefined;
 }

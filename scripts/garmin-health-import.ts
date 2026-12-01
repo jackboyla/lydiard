@@ -620,5 +620,5 @@ function positiveNumber(value: unknown): number | undefined {
 
 function usefulHr(value: unknown): number | undefined {
   const n = finiteNumber(value);
-  return n !== undefined && n >= 80 && n <= 220 ? n : undefined;
+  return n !== undefined && n > 0 && n < 255 ? n : undefined;
 }
