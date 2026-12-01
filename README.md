@@ -49,8 +49,7 @@ variables. `worker:deploy` preserves those deployment settings. Set the local ti
 `wrangler.toml`. Keep the private key stable: replacing it requires each device to enable reminders
 again.
 
-The hourly Cloudflare trigger is free at this scale. It only does the small local-hour check outside
-the target hour; coach maintenance still runs once per day.
+The hourly Cloudflare trigger checks the runner’s local time and dispatches the Fitbit import.
 
 ## Optional WhatsApp transport
 
