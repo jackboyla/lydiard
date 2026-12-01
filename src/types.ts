@@ -252,6 +252,9 @@ export interface ActivityLap {
   distanceM: number;
   durationSec: number;
   elapsedSec?: number;
+  movingSec?: number;
+  minHeartRate?: number;
+  minPower?: number;
   averageHeartRate?: number;
   maxHeartRate?: number;
   averagePower?: number;

@@ -9,9 +9,7 @@ import type {
   RecoveryNight,
   TrainingPlanDay,
 } from '../types';
-const GymSessionEditor = lazy(() =>
-  import('./GymSessionEditor').then((m) => ({ default: m.GymSessionEditor })),
-);
+const GymSessionEditor = lazy(() => import('./GymSessionEditor').then((m) => ({ default: m.GymSessionEditor })));
 import { clockTime, today, useRead, ReadState } from './EvidenceShared';
 import { PushReminderControl } from './PushReminderControl';
 const StreamChart = lazy(() => import('./EvidenceStreamChart'));
@@ -34,9 +32,7 @@ export function DailyPulse({ onSave }: { onSave: () => void }) {
   const [revision, setRevision] = useState(0);
   const pulse = useRead<{ checkins: DailyCheckin[] }>(`/api/checkins?from=${day}&to=${day}`, revision);
   const priorFrom = new Date(Date.parse(day) - 3 * 86400000).toISOString().slice(0, 10);
-  const recent = useRead<{ activities: ActivitySummary[] }>(
-    '/api/activities?from=' + priorFrom + '&to=' + day,
-  );
+  const recent = useRead<{ activities: ActivitySummary[] }>('/api/activities?from=' + priorFrom + '&to=' + day);
   const previousRuns =
     recent.data?.activities.filter(
       (a) => a.startDateLocal.slice(0, 10) < day && a.startDateLocal.slice(0, 10) >= priorFrom,
@@ -126,10 +122,9 @@ export function DailyPulse({ onSave }: { onSave: () => void }) {
                 Related prior session
                 <select name="precedingActivityId" defaultValue={prior?.precedingActivityId ?? ''}>
                   <option value="">Unknown / no linked session</option>
-                  {prior?.precedingActivityId &&
-                    !previousRuns.some((a) => a.id === prior.precedingActivityId) && (
-                      <option value={prior.precedingActivityId}>{prior.precedingActivityId}</option>
-                    )}
+                  {prior?.precedingActivityId && !previousRuns.some((a) => a.id === prior.precedingActivityId) && (
+                    <option value={prior.precedingActivityId}>{prior.precedingActivityId}</option>
+                  )}
                   {previousRuns.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.startDateLocal.slice(0, 10)} · {a.name}
@@ -156,9 +151,15 @@ export function DailyPulse({ onSave }: { onSave: () => void }) {
 }
 
 type Workout = {
+  limitations: string[];
   classification: { classification: string; method: string; limitations: string[] };
   laps: (ActivityLap & {
     role: string;
+    peakHeartRate?: { value: number | null; source: string };
+    peakPower?: { value: number | null; source: string };
+    timerPausedSec?: number | null;
+    terrainDirection?: string | null;
+    slowMovingSec?: number | null;
     paceSecPerKm?: number;
     averageGradePct?: number;
     elevationGainM?: number;
@@ -183,8 +184,7 @@ type SessionFeedback = {
   legHeaviness?: number;
   painAfter?: number;
 };
-const num = (v: number | null | undefined, digits = 0) =>
-  v == null || !Number.isFinite(v) ? '—' : v.toFixed(digits);
+const num = (v: number | null | undefined, digits = 0) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(digits));
 function ActivityRecord({ id }: { id: string }) {
   const record = useRead<ActivityDetail>('/api/activities/' + encodeURIComponent(id));
   const workout = useRead<Workout>('/api/agent/activities/' + encodeURIComponent(id) + '/workout');
@@ -202,13 +202,7 @@ function ActivityRecord({ id }: { id: string }) {
     const note = String(f.get('activityNote') ?? '');
     const patch: Record<string, unknown> = {};
     const prior = feedback.data?.feedback;
-    for (const key of [
-      'perceivedEffort',
-      'painAfter',
-      'muscleSoreness',
-      'legHeaviness',
-      'generalFatigue',
-    ] as const) {
+    for (const key of ['perceivedEffort', 'painAfter', 'muscleSoreness', 'legHeaviness', 'generalFatigue'] as const) {
       const value = f.get(key) === '' ? null : Number(f.get(key));
       if (value !== (prior?.[key] ?? null)) patch[key] = value;
     }
@@ -246,8 +240,8 @@ function ActivityRecord({ id }: { id: string }) {
         {clockTime(d.elapsedTimeSec)} elapsed
       </p>
       <p>
-        Mean HR {num(d.averageHeartRate)} bpm · Mean power {num(d.averageWatts)} W · Cadence{' '}
-        {num(d.averageCadenceSpm)} spm · Ascent {num(d.elevationGainM)} m
+        Mean HR {num(d.averageHeartRate)} bpm · Mean power {num(d.averageWatts)} W · Cadence {num(d.averageCadenceSpm)}{' '}
+        spm · Ascent {num(d.elevationGainM)} m
       </p>
       {/^(garmin-)?[0-9]+$/.test(id) && (
         <p>
@@ -278,13 +272,15 @@ function ActivityRecord({ id }: { id: string }) {
                   'Lap',
                   'Role',
                   'Metres',
-                  'Time',
+                  'Timer / elapsed',
+                  'Moving / timer paused',
+                  'Slow movement (0–2 m/s)',
                   'Pace/km',
-                  'HR',
-                  'Watts',
+                  'HR min / mean / peak (bpm)',
+                  'Power min / mean / peak (W)',
                   'Cadence',
                   'Gain / loss (m)',
-                  'Grade (%)',
+                  'Grade (%) · direction',
                   'Speed vs first work lap (%)',
                   'Speed vs prior work lap (%)',
                 ].map((t) => (
@@ -300,19 +296,34 @@ function ActivityRecord({ id }: { id: string }) {
                     <td>{lap.index}</td>
                     <td>{l?.role ?? 'Unknown'}</td>
                     <td>{num(lap.distanceM)}</td>
-                    <td>{clockTime(lap.durationSec)}</td>
+                    <td>
+                      {clockTime(lap.durationSec)} / {clockTime(lap.elapsedSec)}
+                    </td>
+                    <td>
+                      {clockTime(l?.movingSec)} / {clockTime(l?.timerPausedSec)}
+                    </td>
+                    <td>{clockTime(l?.slowMovingSec)}</td>
                     <td>
                       {lap.distanceM > 0 && lap.durationSec > 0
                         ? clockTime((lap.durationSec * 1000) / lap.distanceM)
                         : '—'}
                     </td>
-                    <td>{num(lap.averageHeartRate)}</td>
-                    <td>{num(lap.averagePower)}</td>
+                    <td>
+                      {num(l?.minHeartRate)} / {num(lap.averageHeartRate)} /{' '}
+                      {num(l?.peakHeartRate?.value ?? lap.maxHeartRate)}{' '}
+                      {l?.peakHeartRate?.source === 'display samples' ? '(sampled)' : ''}
+                    </td>
+                    <td>
+                      {num(l?.minPower)} / {num(lap.averagePower)} / {num(l?.peakPower?.value ?? lap.maxPower)}{' '}
+                      {l?.peakPower?.source === 'display samples' ? '(sampled)' : ''}
+                    </td>
                     <td>{num(l?.averageCadenceSpm)}</td>
                     <td>
                       {num(l?.elevationGainM)} / {num(l?.elevationLossM)}
                     </td>
-                    <td>{num(l?.averageGradePct, 1)}</td>
+                    <td>
+                      {num(l?.averageGradePct, 1)} · {l?.terrainDirection ?? '—'}
+                    </td>
                     <td>{num(l?.changeFromFirstPct, 1)}</td>
                     <td>{num(l?.changeFromPreviousPct, 1)}</td>
                   </tr>
@@ -324,7 +335,7 @@ function ActivityRecord({ id }: { id: string }) {
       ) : (
         <p>No recorded laps available.</p>
       )}
-      {workout.data?.classification.limitations?.map((v) => (
+      {[...(workout.data?.classification.limitations ?? []), ...(workout.data?.limitations ?? [])].map((v) => (
         <small key={v}>{v}</small>
       ))}
       <Suspense fallback={<p>Loading chart…</p>}>
@@ -350,10 +361,7 @@ function ActivityRecord({ id }: { id: string }) {
           </label>
           <label>
             Intended session (athlete report)
-            <select
-              name="declaredWorkoutType"
-              defaultValue={feedback.data.feedback?.declaredWorkoutType ?? ''}
-            >
+            <select name="declaredWorkoutType" defaultValue={feedback.data.feedback?.declaredWorkoutType ?? ''}>
               <option value="">Unknown</option>
               {[
                 'easy_continuous',
@@ -404,14 +412,7 @@ function ActivityRecord({ id }: { id: string }) {
               ))}
               {(['painAfter', 'generalFatigue', 'muscleSoreness', 'legHeaviness'] as const).map((key, i) => (
                 <label key={key}>
-                  {
-                    [
-                      'Pain after (0–10)',
-                      'General fatigue (1–5)',
-                      'Muscle soreness (1–5)',
-                      'Heavy legs (1–5)',
-                    ][i]
-                  }
+                  {['Pain after (0–10)', 'General fatigue (1–5)', 'Muscle soreness (1–5)', 'Heavy legs (1–5)'][i]}
                   <input
                     name={key}
                     type="number"
@@ -424,10 +425,7 @@ function ActivityRecord({ id }: { id: string }) {
             </div>
             <label>
               Reason for change
-              <input
-                name="modificationReason"
-                defaultValue={feedback.data.feedback?.modificationReason ?? ''}
-              />
+              <input name="modificationReason" defaultValue={feedback.data.feedback?.modificationReason ?? ''} />
             </label>
             <label>
               Pain location

@@ -137,6 +137,7 @@ export function agentRoutes() {
       }),
       decoupling: decouplingEvidence(streams),
       limitations: [
+        'Timer paused is elapsed minus recorded timer time. Slow movement totals sampled intervals above 0 and up to 2 m/s; this speed range includes walking and slow running. Sampled peaks can miss short spikes.',
         'Elevation and cadence use decimated samples within cumulative recorded elapsed lap times. Net grade uses endpoint elevation change divided by lap distance. Gain/loss include sensor noise.',
       ],
     });
@@ -164,6 +165,13 @@ export function agentRoutes() {
     const laps = JSON.parse(stored?.laps ?? '[]');
     return c.json({
       ...summary,
+      summaryProvenance: {
+        provider: id.startsWith('garmin-') ? 'Garmin import' : 'see source archive',
+        relativeEffort:
+          'Provider-specific. Garmin activity training load and Strava suffer score have different meanings.',
+        limitations:
+          'Legacy summaries can contain import fallbacks. Consult the archived provider summary for original ascent, elapsed time and averages.',
+      },
       storedDecoupling: {
         value: decouplingPct ?? null,
         unit: '%',

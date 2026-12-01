@@ -61,7 +61,10 @@ export function classifyWorkout(laps: Lap[]) {
   };
 }
 
-export function enrichLaps(laps: ActivityLap[], s: ActivityStreams) {
+export function enrichLaps(
+  laps: ActivityLap[],
+  s: ActivityStreams,
+) {
   const t = s.timeSec ?? [],
     alt = s.altitude,
     cad = s.cadence;
@@ -70,6 +73,7 @@ export function enrichLaps(laps: ActivityLap[], s: ActivityStreams) {
   return laps.map((l) => {
     const stop: number | null =
       start !== null && l.elapsedSec !== undefined && l.elapsedSec > 0 ? start + l.elapsedSec : null;
+    while (start !== null && point < t.length && t[point] < start) point++;
     const begin = point;
     while (stop !== null && point < t.length && t[point] <= stop) point++;
     const indices = point - begin;
@@ -89,7 +93,29 @@ export function enrichLaps(laps: ActivityLap[], s: ActivityStreams) {
       gain += Math.max(d, 0);
       loss += Math.max(-d, 0);
     }
+    const peak = (recorded: number | undefined, series: number[] | undefined) => {
+      if (recorded !== undefined && Number.isFinite(recorded)) return { value: recorded, source: 'recorded lap' };
+      const samples = covered && series?.length === t.length ? series.slice(begin, point) : [];
+      if (!samples.length || !samples.every((v) => Number.isFinite(v) && v >= 0))
+        return { value: null, source: 'unavailable' };
+      return { value: Math.max(...samples), source: 'display samples' };
+    };
+    const velocity = covered && s.velocity?.length === t.length ? s.velocity.slice(begin, point) : [];
+    const validVelocity = velocity.length >= 2 && velocity.every((v) => Number.isFinite(v) && v >= 0);
+    let slowMovingSec = 0;
+    for (let i = 1; i < velocity.length; i++)
+      if (velocity[i - 1] > 0 && velocity[i - 1] <= 2) slowMovingSec += t[begin + i] - t[begin + i - 1];
+    const netHeight = validHeights ? heights.at(-1)! - heights[0] : null;
     const result = {
+      peakHeartRate: peak(l.maxHeartRate, s.heartrate),
+      peakPower: peak(l.maxPower, s.power),
+      timerPausedSec:
+        l.elapsedSec !== undefined && l.durationSec > 0 && l.elapsedSec >= l.durationSec
+          ? l.elapsedSec - l.durationSec
+          : null,
+      slowMovingSec: validVelocity ? slowMovingSec : null,
+      terrainDirection:
+        netHeight === null ? null : netHeight > 0 ? 'net ascent' : netHeight < 0 ? 'net descent' : 'level endpoints',
       ...l,
       startSec: start,
       endSec: stop,

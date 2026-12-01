@@ -14,6 +14,14 @@ const lap = object({
   distanceM: number,
   durationSec: number,
   elapsedSec: number,
+  movingSec: nullableNumber,
+  timerPausedSec: nullableNumber,
+  slowMovingSec: nullableNumber,
+  minHeartRate: nullableNumber,
+  minPower: nullableNumber,
+  terrainDirection: { type: ['string', 'null'] },
+  peakHeartRate: object({ value: nullableNumber, source: string }),
+  peakPower: object({ value: nullableNumber, source: string }),
   averagePower: nullableNumber,
   maxPower: nullableNumber,
   averageHeartRate: nullableNumber,
@@ -203,7 +211,17 @@ const operations: Operation[] = [
     id: 'getComparableRuns',
     summary:
       'Match steady five-minute segments by a supplied mean HR or power band, elapsed position and absolute grade.',
-    params: [...historyParams, 'minHr', 'maxHr', 'minWatts', 'maxWatts', 'maxAbsGrade', 'routeActivityId', 'startSec', 'endSec'],
+    params: [
+      ...historyParams,
+      'minHr',
+      'maxHr',
+      'minWatts',
+      'maxWatts',
+      'maxAbsGrade',
+      'routeActivityId',
+      'startSec',
+      'endSec',
+    ],
     max: 8,
     schema: object({
       records: array(
@@ -320,9 +338,19 @@ const operations: Operation[] = [
     schema: object({ results: array(history), nextCursor: cursor }),
   },
   {
-    path: 'performance/power-peaks/{id}', id:'getRecordedPowerPeaks',
-    summary:'Read peak mean power for consecutive one-second windows from the indexed original source. Device identity can be unknown.',
-    params:[],schema:object({peaks:array(object({activityId:string,duration:number,watts:number,endSec:number})),source:{anyOf:[source,{type:'null'}]},channel:row,method:string,sensor:string,reason:string}),
+    path: 'performance/power-peaks/{id}',
+    id: 'getRecordedPowerPeaks',
+    summary:
+      'Read peak mean power for consecutive one-second windows from the indexed original source. Device identity can be unknown.',
+    params: [],
+    schema: object({
+      peaks: array(object({ activityId: string, duration: number, watts: number, endSec: number })),
+      source: { anyOf: [source, { type: 'null' }] },
+      channel: row,
+      method: string,
+      sensor: string,
+      reason: string,
+    }),
   },
   {
     path: 'performance/golden-zone',

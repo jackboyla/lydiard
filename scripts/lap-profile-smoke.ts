@@ -3,7 +3,7 @@
 // Run: npm run lap-profile:smoke
 
 import assert from 'node:assert/strict';
-import { classifyWorkout } from '../src/data/workoutEvidence';
+import { classifyWorkout, enrichLaps } from '../src/data/workoutEvidence';
 import { compactLapProfile } from '../worker/db';
 import {
   buildActivityLaps,
@@ -104,6 +104,18 @@ assert.deepEqual(innerKilometres.map((split) => split.distanceKm), [1, 1, 0.5]);
 assert.deepEqual(innerKilometres.map((split) => split.durationSec), [300, 300, 150]);
 assert.deepEqual(innerKilometres.map((split) => split.startDistanceM), [500, 1500, 2500]);
 assert.deepEqual(innerKilometres.map((split) => split.endDistanceM), [1500, 2500, 3000]);
+
+const [measured] = enrichLaps([{index:1,durationSec:8,elapsedSec:10,distanceM:12,maxPower:303}], {
+  timeSec:[-1,0,5,10],power:[999,202,210,198],heartrate:[220,130,142,137],velocity:[9,1,3,2],altitude:[49,20,19,18]
+});
+assert.deepEqual(measured.peakPower,{value:303,source:'recorded lap'});
+assert.deepEqual(measured.peakHeartRate,{value:142,source:'display samples'});
+assert.equal(measured.terrainDirection,'net descent');
+assert.equal(measured.timerPausedSec,2);
+assert.equal(measured.slowMovingSec,5);
+const [gap] = enrichLaps([{index:1,durationSec:10,elapsedSec:10,distanceM:12}],{timeSec:[7,10],heartrate:[120,125]});
+assert.equal(gap.peakHeartRate.value,null);
+assert.equal(gap.slowMovingSec,null);
 
 // Rounded duration/distance pairs from recorded November laps. This retains
 // the warm-up strides and recovery laps that make a whole-run average misleading.

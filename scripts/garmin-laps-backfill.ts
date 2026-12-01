@@ -8,6 +8,9 @@ interface LapRow {
   distance_m: number | null;
   duration_sec: number | null;
   elapsed_sec: number | null;
+  moving_sec: number | null;
+  min_hr: number | null;
+  min_power: number | null;
   average_hr: number | null;
   max_hr: number | null;
   average_power: number | null;
@@ -39,6 +42,9 @@ const rows = await sqliteJson<LapRow>(
     MAX(CASE WHEN l.name = 'total_distance' THEN l.value END) AS distance_m,
     MAX(CASE WHEN l.name = 'total_timer_time' THEN l.value END) AS duration_sec,
     MAX(CASE WHEN l.name = 'total_elapsed_time' THEN l.value END) AS elapsed_sec,
+    MAX(CASE WHEN l.name = 'total_moving_time' THEN l.value END) AS moving_sec,
+    MAX(CASE WHEN l.name = 'min_heart_rate' THEN l.value END) AS min_hr,
+    MAX(CASE WHEN l.name = 'min_power' THEN l.value END) AS min_power,
     MAX(CASE WHEN l.name = 'avg_heart_rate' THEN l.value END) AS average_hr,
     MAX(CASE WHEN l.name = 'max_heart_rate' THEN l.value END) AS max_hr,
     COALESCE(
@@ -71,6 +77,9 @@ for (const row of rows) {
     distanceM,
     durationSec,
     elapsedSec: positiveNumber(row.elapsed_sec),
+    movingSec: row.moving_sec !== null && row.moving_sec >= 0 ? row.moving_sec : undefined,
+    minPower: row.min_power !== null && row.min_power >= 0 ? row.min_power : undefined,
+    minHeartRate: heartRate(row.min_hr),
     averageHeartRate: heartRate(row.average_hr),
     maxHeartRate: heartRate(row.max_hr),
     averagePower: positiveNumber(row.average_power),

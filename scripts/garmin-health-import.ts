@@ -52,6 +52,9 @@ interface LapMetricRow {
   distance_m: number | null;
   duration_sec: number | null;
   elapsed_sec: number | null;
+  moving_sec: number | null;
+  min_hr: number | null;
+  min_power: number | null;
   average_hr: number | null;
   max_hr: number | null;
   average_power: number | null;
@@ -70,6 +73,7 @@ if (!baseUrl) throw new Error('Set LYDIARD_BASE_URL to your Worker origin, e.g. 
 const ingestKey = process.env.LYDIARD_INGEST_KEY;
 const dryRun = process.argv.includes('--dry-run');
 const allowEmpty = process.argv.includes('--allow-empty');
+const archiveOnly = process.argv.includes('--archive-only');
 const replace = false;
 const quiet = process.argv.includes('--quiet');
 const batchSize = positiveInteger(readArg('--batch-size') ?? process.env.GARMIN_IMPORT_BATCH_SIZE) ?? 1;
@@ -171,6 +175,15 @@ for (const name of await readdir(sourceDir).catch((error: NodeJS.ErrnoException)
 })) {
   const match = /_ACTIVITY_(\d+)_.*\.fit$/i.exec(name);
   if (match) sourceFiles.set(match[1], [...(sourceFiles.get(match[1]) ?? []), name]);
+}
+
+if (archiveOnly) {
+  for (const [index, row] of candidates.entries()) {
+    await archiveSources(row.activity_id);
+    if (!quiet) console.log(`source ${index + 1}/${candidates.length} garmin-${row.activity_id}`);
+  }
+  console.log(JSON.stringify({ archiveOnly, dryRun, activities: candidates.length }));
+  process.exit(0);
 }
 
 let batch: IngestActivity[] = [];
@@ -422,6 +435,9 @@ async function loadLaps(activityId: number): Promise<ActivityLap[]> {
       MAX(CASE WHEN name = 'total_distance' THEN value END) AS distance_m,
       MAX(CASE WHEN name = 'total_timer_time' THEN value END) AS duration_sec,
       MAX(CASE WHEN name = 'total_elapsed_time' THEN value END) AS elapsed_sec,
+      MAX(CASE WHEN name = 'total_moving_time' THEN value END) AS moving_sec,
+      MAX(CASE WHEN name = 'min_heart_rate' THEN value END) AS min_hr,
+      MAX(CASE WHEN name = 'min_power' THEN value END) AS min_power,
       MAX(CASE WHEN name = 'avg_heart_rate' THEN value END) AS average_hr,
       MAX(CASE WHEN name = 'max_heart_rate' THEN value END) AS max_hr,
       COALESCE(
@@ -448,6 +464,9 @@ async function loadLaps(activityId: number): Promise<ActivityLap[]> {
       distanceM,
       durationSec,
       elapsedSec: positiveNumber(row.elapsed_sec),
+      movingSec: row.moving_sec !== null && row.moving_sec >= 0 ? row.moving_sec : undefined,
+      minPower: row.min_power !== null && row.min_power >= 0 ? row.min_power : undefined,
+      minHeartRate: usefulHr(row.min_hr),
       averageHeartRate: usefulHr(row.average_hr),
       maxHeartRate: usefulHr(row.max_hr),
       averagePower: positiveNumber(row.average_power),

@@ -442,7 +442,7 @@ export function ingestRoutes(): Hono<{ Bindings: Env }> {
 function validActivityLap(lap: ActivityLap): boolean {
   if (!lap || !Number.isInteger(lap.index) || lap.index < 1) return false;
   if (!finiteInRange(lap.distanceM, 0, 1_000_000) || !finiteInRange(lap.durationSec, 0, 604_800)) return false;
-  return [lap.elapsedSec, lap.averageHeartRate, lap.maxHeartRate, lap.averagePower, lap.maxPower, lap.averageSpeedMps]
+  return [lap.elapsedSec, lap.movingSec, lap.minHeartRate, lap.minPower, lap.averageHeartRate, lap.maxHeartRate, lap.averagePower, lap.maxPower, lap.averageSpeedMps]
     .every((value) => value === undefined || (Number.isFinite(value) && value >= 0));
 }
 
