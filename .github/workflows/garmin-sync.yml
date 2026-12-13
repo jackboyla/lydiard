@@ -21,6 +21,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Defer optional imports when account usage approaches a free daily limit.
+  notification-budget:
+    if: inputs.source == 'lydiard-ifttt'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    outputs:
+      allow: ${{ steps.usage.outputs.allow }}
+    steps:
+      - id: usage
+        env:
+          ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          if (!process.env.ANALYTICS_TOKEN || !process.env.ACCOUNT_ID) {
+            console.log('::warning::Cloudflare analytics not configured. Deferring to the scheduled sync.');
+            process.exit(0);
+          }
+          const query = `query($id: String!, $day: Date!) {
+            viewer { accounts(filter: { accountTag: $id }) {
+              d1AnalyticsAdaptiveGroups(limit: 1, filter: { date: $day }) { sum { rowsRead rowsWritten } }
+              workersInvocationsAdaptive(limit: 1, filter: { date: $day }) { sum { requests } }
+            } }
+          }`;
+          const variables = { id: process.env.ACCOUNT_ID, day: new Date().toISOString().slice(0, 10) };
+          const response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + process.env.ANALYTICS_TOKEN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, variables }),
+          });
+          const { data, errors } = await response.json();
+          const account = data?.viewer?.accounts?.[0];
+          if (!response.ok || errors?.length || !account) {
+            throw new Error('Cannot read Cloudflare usage. Check Account Analytics Read permission.');
+          }
+          const d1 = account.d1AnalyticsAdaptiveGroups[0]?.sum;
+          const workers = account.workersInvocationsAdaptive[0]?.sum;
+          const belowLimit = (used, limit) => Number.isFinite(used) && used >= 0 && used < limit * 0.75;
+          if (belowLimit(d1?.rowsRead, 5_000_000) && belowLimit(d1?.rowsWritten, 100_000)
+              && belowLimit(workers?.requests, 100_000)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'allow=true\n');
+          } else {
+            console.log('::notice::Insufficient usage data or headroom. Leaving this upload for the scheduled sync.');
+          }
+          JS
+
   # GitHub disables scheduled workflows after 60 days without repository
   # activity. Re-enabling an active workflow through the API resets that timer.
   keepalive:
@@ -37,6 +85,8 @@ jobs:
           done
 
   sync:
+    needs: notification-budget
+    if: ${{ !cancelled() && (inputs.source != 'lydiard-ifttt' || needs.notification-budget.outputs.allow == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -68,6 +118,10 @@ jobs:
         run: python -m pip install garmin-health-data==2.11.2
       - name: Extract Garmin health database
         run: |
+          if [ "$GARMIN_SOURCE" = "lydiard-ifttt" ]; then
+            # Never let a notification trigger a configured historical backfill.
+            unset GARMIN_INCREMENTAL_DAYS GARMIN_EXTRACT_START GARMIN_EXTRACT_END GARMIN_DATA_TYPES
+          fi
           if [ "$GARMIN_SCHEDULE" = "17 6 * * *" ]; then
             DEFAULT_INCREMENTAL_DAYS=45
           else
@@ -144,6 +198,7 @@ jobs:
           GARMIN_EXTRACT_END: ${{ vars.GARMIN_EXTRACT_END }}
           GARMIN_DATA_TYPES: ${{ vars.GARMIN_DATA_TYPES }}
           GARMIN_SCHEDULE: ${{ github.event.schedule }}
+          GARMIN_SOURCE: ${{ inputs.source }}
           GARMIN_NO_VERSION_CHECK: "1"
       - run: npm ci
       - name: Audit Garmin database

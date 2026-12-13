@@ -20,6 +20,7 @@ export interface Env {
   // Owner-triggered Garmin workflow dispatch. Use a fine-grained GitHub token
   // restricted to this repository with Actions read/write permission.
   GITHUB_SYNC_TOKEN?: string; // secret
+  IFTTT_GARMIN_KEY?: string; // secret for the notification endpoint only
   GITHUB_SYNC_REPOSITORY?: string; // owner/repository
   GITHUB_SYNC_WORKFLOW?: string; // workflow file name or numeric id
   GITHUB_SYNC_REF?: string; // branch/tag containing the workflow

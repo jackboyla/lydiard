@@ -8,6 +8,7 @@ import { publicRoutes } from './routes/public';
 import { agentRoutes } from './routes/agent';
 import { authRoutes } from './routes/auth';
 import { ingestRoutes } from './routes/ingest';
+import { garminNotification } from './routes/garminNotification';
 import { coachRoutes } from './routes/coach';
 import { refreshAdaptiveZones } from './maintenance';
 import { dispatchFitbitWorkflow, dispatchGarminWorkflow } from './garminDispatch';
@@ -30,6 +31,7 @@ app.get('/openapi.json', (c) => c.json(buildOpenApiDocument(new URL(c.req.url).o
 app.route('/auth', authRoutes());
 app.route('/check-in', checkinPageRoutes());
 app.route('/api/whatsapp/webhook', whatsappWebhookRoutes());
+app.route('/api/garmin/ifttt', garminNotification);
 app.route('/api/agent', agentRoutes());
 app.route('/api/ingest', ingestRoutes());
 app.route('/api/coach', coachRoutes());

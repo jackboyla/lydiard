@@ -25,7 +25,7 @@ const QUEUE_START_TIMEOUT_MS = 15 * 60 * 1000;
 
 export async function dispatchGarminWorkflow(
   env: Env,
-  source: 'lydiard-web' | 'lydiard-cron' = 'lydiard-web',
+  source: 'lydiard-web' | 'lydiard-cron' | 'lydiard-ifttt' = 'lydiard-web',
 ): Promise<GarminDispatchResult> {
   if (!env.SITE_PASSWORD) {
     throw new GarminDispatchConfigurationError('Manual Garmin sync requires SITE_PASSWORD to be configured.');

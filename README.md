@@ -389,6 +389,36 @@ npx wrangler secret put GITHUB_SYNC_TOKEN
 `wrangler.toml`. The endpoint remains behind `SITE_PASSWORD`; it refuses to dispatch if that password
 is not configured.
 
+### Start a Garmin sync from IFTTT
+
+If Garmin already sends your workouts to Strava, connect IFTTT's
+[New activity by you](https://ifttt.ai/applets/aXeYVjRW-send-a-web-request-webhook-when-you-log-a-new-strava-activity)
+to **Make a web request**. IFTTT needs permission to read your Strava activities.
+Lydiard uses the link only to identify repeat notifications. It still imports the workout from Garmin.
+
+Apply the D1 migrations and set a separate random Worker secret with
+`npx wrangler secret put IFTTT_GARMIN_KEY`. Configure the applet as follows.
+
+| Field | Value |
+| --- | --- |
+| URL | `https://<your-worker>/api/garmin/ifttt` |
+| Method | `POST` |
+| Content type | `text/plain` |
+| Additional headers | `Authorization: Bearer <IFTTT_GARMIN_KEY>` |
+| Body | Insert just the **LinkToActivity** ingredient |
+
+Use a private applet. Keep the key out of the URL. The Worker accepts at most one
+notification every three minutes and eight per UTC day. Repeated links expire after
+48 hours. A busy workflow or a failed dispatch still counts towards these limits.
+The next scheduled sync covers missed uploads.
+
+The GitHub workflow needs `CLOUDFLARE_ACCOUNT_ID` and an Account Analytics Read token
+in `CLOUDFLARE_ANALYTICS_TOKEN` to check usage. It defers notification imports if
+usage is unavailable or reaches 75% of the daily free limit for D1 reads, D1 writes
+or Worker requests. Analytics can lag and other jobs share these limits.
+Verify **Garmin sync · lydiard-ifttt** in Actions and check the applet's timing
+and credit use before disabling regular polls. Keep the daily reconciliation.
+
 ## Data direction
 
 Garmin health-data is now the primary source for the training log. Strava OAuth remains in the code as
