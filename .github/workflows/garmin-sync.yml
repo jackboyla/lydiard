@@ -237,8 +237,19 @@ jobs:
           CURRENT_CACHE_KEY: garmin-private-${{ github.repository_id }}-${{ github.run_id }}
           GARMIN_CACHE_PREFIX: garmin-private-${{ github.repository_id }}-
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$CURRENT_CACHE_KEY" \
-            | jq -e --arg key "$CURRENT_CACHE_KEY" 'any(.actions_caches[]; .key == $key and .size_in_bytes > 0)' >/dev/null
+          set -o pipefail
+          # The cache list can lag behind a successful upload.
+          for attempt in 1 2 3 4 5; do
+            caches=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$CURRENT_CACHE_KEY")
+            if jq -e --arg key "$CURRENT_CACHE_KEY" 'any(.actions_caches[]; .key == $key and .size_in_bytes > 0)' <<<"$caches" >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::Could not confirm the new Garmin cache after 5 checks. Keeping previous caches."
+              exit 1
+            fi
+            sleep "$((2 ** attempt))"
+          done
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
             | jq -r --arg prefix "$GARMIN_CACHE_PREFIX" --arg current "$CURRENT_CACHE_KEY" \
                 '.actions_caches[] | select(.key | startswith($prefix)) | select(.key != $current) | .id' \
