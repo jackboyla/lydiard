@@ -215,6 +215,13 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     return c.json({ distances });
   });
 
+  app.get('/best-efforts/history', async (c) => {
+    const target = BEST_EFFORT_TARGETS.find(({ label }) => label === c.req.query('distance'));
+    if (!target) return c.json({ error: 'Unknown distance' }, 400);
+    const rows = await distanceEfforts(c.env.lydiard, target.label, -1);
+    return c.json({ ...target, efforts: rows.map(rankedEffort) });
+  });
+
   app.get('/best-efforts/recent', async (c) => {
     const now = new Date();
     // One indexed 90-day read serves every window; do not scan all history
@@ -603,16 +610,33 @@ async function computeBestEfforts(
   if (opts.from || opts.to) return rankBestEfforts(await loadBestEffortRows(db, opts));
   // Seek directly to each distance's fastest efforts and stop at five.
   // This avoids ranking every persisted effort for the all-time panel.
-  const groups = await Promise.all(BEST_EFFORT_TARGETS.map(async (target) => {
-    const rows = await db.prepare(`SELECT ${BEST_EFFORT_COLUMNS}
-      FROM activity_best_efforts e INDEXED BY idx_activity_best_efforts_distance_time
-      CROSS JOIN activities a ON a.id = e.activity_id
-      WHERE e.distance_label = ?1 AND ${ACCEPTED_BEST_EFFORT}
-      ORDER BY e.seconds ASC, a.start_date DESC, e.activity_id ASC LIMIT 5`)
-      .bind(target.label).all<StoredBestEffortRow>();
-    return rows.results ?? [];
-  }));
+  const groups = await Promise.all(BEST_EFFORT_TARGETS.map(({ label }) => distanceEfforts(db, label, 5)));
   return rankBestEfforts(groups.flat());
+}
+
+async function distanceEfforts(db: D1Database, label: string, limit: number) {
+  const rows = await db.prepare(`SELECT ${BEST_EFFORT_COLUMNS}
+    FROM activity_best_efforts e INDEXED BY idx_activity_best_efforts_distance_time
+    CROSS JOIN activities a ON a.id = e.activity_id
+    WHERE e.distance_label = ?1 AND ${ACCEPTED_BEST_EFFORT}
+    ORDER BY e.seconds ASC, a.start_date DESC, e.activity_id ASC LIMIT ?2`)
+    .bind(label, limit).all<StoredBestEffortRow>();
+  return rows.results ?? [];
+}
+
+function rankedEffort(row: StoredBestEffortRow, index: number): BestEffortEntry {
+  return {
+    rank: index + 1,
+    activityId: row.activity_id,
+    activityName: row.activity_name,
+    startDate: row.start_date,
+    startDateLocal: row.start_date_local,
+    seconds: row.seconds,
+    paceSecPerKm: row.pace_sec_per_km,
+    source: row.source,
+    segmentStartSec: row.segment_start_sec ?? undefined,
+    segmentEndSec: row.segment_end_sec ?? undefined,
+  };
 }
 
 function rankBestEfforts(rows: StoredBestEffortRow[]): BestEffortDistance[] {
@@ -623,18 +647,7 @@ function rankBestEfforts(rows: StoredBestEffortRow[]): BestEffortDistance[] {
   for (const row of sorted) {
     const efforts = byLabel.get(row.distance_label) ?? [];
     if (efforts.length >= 5) continue;
-    efforts.push({
-      rank: efforts.length + 1,
-      activityId: row.activity_id,
-      activityName: row.activity_name,
-      startDate: row.start_date,
-      startDateLocal: row.start_date_local,
-      seconds: row.seconds,
-      paceSecPerKm: row.pace_sec_per_km,
-      source: row.source,
-      segmentStartSec: row.segment_start_sec ?? undefined,
-      segmentEndSec: row.segment_end_sec ?? undefined,
-    });
+    efforts.push(rankedEffort(row, efforts.length));
     byLabel.set(row.distance_label, efforts);
   }
   return BEST_EFFORT_TARGETS.map((target) => ({ ...target, efforts: byLabel.get(target.label) ?? [] }));

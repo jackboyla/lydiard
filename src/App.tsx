@@ -143,6 +143,7 @@ const COLOR_OPTIONS: Array<{ key: ColorBy; label: string }> = [
   { key: 'recency', label: 'Recency' },
 ];
 
+const EffortHistory = lazy(() => import('./components/EffortHistory'));
 const LazyMapView = lazy(() => import('./components/MapView').then((module) => ({ default: module.MapView })));
 const WeeklyIntensityChart = lazy(() => import('./components/WeeklyIntensityChart'));
 const LazyAdvancedAnalysis = lazy(() => import('./components/AdvancedAnalysis'));
@@ -1054,6 +1055,7 @@ function ProgressView({
   powerDurationError: string;
   onReloadPowerDuration: () => Promise<void>;
 }) {
+  const [historyDistance, setHistoryDistance] = useState('');
   const rootRef = useRef<HTMLElement | null>(null);
   const {
     loadMetric,
@@ -1300,7 +1302,24 @@ function ProgressView({
 
       {tab === 'bests' && (
         <>
-          {recentEffortsRefreshKey !== undefined && <RecentBestEfforts refreshKey={recentEffortsRefreshKey} onOpenActivity={onOpenActivity} />}
+          {recentEffortsRefreshKey !== undefined && <RecentBestEfforts refreshKey={recentEffortsRefreshKey} onHistory={setHistoryDistance} />}
+          {historyDistance && (
+            <Suspense fallback={<p role="status">Loading history…</p>}>
+              <EffortHistory
+                distance={historyDistance}
+                refreshKey={recentEffortsRefreshKey}
+                onClose={() => setHistoryDistance('')}
+                renderEffort={(effort) => (
+                  <BestEffortButton
+                    distanceLabel={historyDistance}
+                    effort={effort}
+                    onOpenActivity={(id) => { setHistoryDistance(''); onOpenActivity(id); }}
+                    onReject={onRejectBestEffort}
+                  />
+                )}
+              />
+            </Suspense>
+          )}
 
           <section className="product-card performance-profile-panel progress-bests-panel">
             <header>
@@ -1315,6 +1334,7 @@ function ProgressView({
               loading={bestEffortsLoading}
               error={bestEffortsError}
               onOpenActivity={onOpenActivity}
+              onHistory={setHistoryDistance}
               onRejectBestEffort={onRejectBestEffort}
             />
           </section>
@@ -1657,12 +1677,14 @@ function BestEffortsPanel({
   groups,
   loading,
   error,
+  onHistory,
   onOpenActivity,
   onRejectBestEffort,
 }: {
   groups: BestEffortDistance[];
   loading: boolean;
   error: string;
+  onHistory?: (label: string) => void;
   onOpenActivity: (activityId: string) => void;
   onRejectBestEffort?: (distanceLabel: string, effort: BestEffortEntry, reason: string) => Promise<void>;
 }) {
@@ -1681,6 +1703,7 @@ function BestEffortsPanel({
         <article key={group.label} className="best-effort-group">
           <header>
             <span>{group.label}</span>
+            {onHistory && <button className="effort-history-link" type="button" aria-label={`View ${group.label} history`} onClick={() => onHistory(group.label)}>History ↗</button>}
             <strong>{group.efforts[0] ? formatRaceTime(group.efforts[0].seconds) : 'No proof'}</strong>
           </header>
           {group.efforts.length > 0 ? (

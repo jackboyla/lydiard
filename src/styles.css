@@ -13037,11 +13037,11 @@ select {
 .recent-efforts-note { color: #b8cfc0; font-size: 0.85rem; }
 .recent-efforts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; margin: 18px 0 24px; }
 .recent-effort-card { min-width: 0; padding: 14px; border: 1px solid #446553; border-radius: 10px; background: #0e3026; }
-.recent-effort-card h4 { margin: 0 0 10px; color: #b4d39f; }
+.recent-effort-card b { margin: 0 0 10px; color: #b4d39f; }
 .recent-effort-card button { display: grid; gap: 5px; padding: 0; width: 100%; border: 0; text-align: left; color: inherit; background: transparent; cursor: pointer; }
 .recent-effort-card button strong { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
 .recent-effort-card button span, .recent-effort-card button small { color: #b8cfc0; overflow-wrap: anywhere; }
-.recent-effort-card p { font-size: .85rem; color: #b8cfc0; }
+.recent-effort-card:has(button:hover), .recent-effort-card:focus-within { border-color: #86d3b0; }
 .bakken-zone h3 { color: #e6d58c; }
 .bakken-zone a { color: #e6d58c; }
 .bakken-source { color: #e6d58c; border: 0; background: transparent; text-decoration: underline; cursor: pointer; padding: 3px 0; }
@@ -13937,3 +13937,71 @@ select {
 .training-week-block.current-week:has(.log-week-row) {
   border-left-width: 1px;
 }
+
+.best-effort-group header:has(.effort-history-link) {
+  position: relative;
+}
+
+.best-effort-group header:has(.effort-history-link) strong { grid-column: 1 / -1; }
+
+.effort-history-link {
+  grid-column: 2;
+  justify-self: end;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: .82rem;
+  cursor: pointer;
+}
+
+.effort-history-link::after { content: ''; position: absolute; inset: 0; }
+
+body:has(.effort-history[open]) { overflow: hidden; }
+
+.effort-history {
+  width: min(680px, 96vw);
+  max-height: 92dvh;
+  padding: 0 16px 16px;
+  color: var(--text);
+  overscroll-behavior: contain;
+  border-radius: 16px;
+}
+
+.effort-history::backdrop { background: rgb(0 14 10 / 72%); }
+.effort-history p { font-size: .84rem; }
+.effort-history h2 { margin: 0; font-size: 1.2rem; }
+.effort-history .best-effort-open small { white-space: normal; }
+.effort-history .best-effort-open > span { width: auto; min-width: 24px; padding: 0 4px; }
+
+.history-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-bar:first-child {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.history-bar :is(select, button), .effort-history > button {
+  min-height: 42px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: .85rem;
+  color: var(--text);
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.effort-history > button { width: 100%; margin-top: 12px; }

@@ -33,7 +33,7 @@ try {
       assert.equal(await bests.getByRole('button', { name: `${days} days`, exact: true }).getAttribute('aria-pressed'), 'true');
     }
     if (process.env.LYDIARD_REQUIRE_PERFORMANCE_DATA === '1') {
-      assert(await bests.locator('.recent-effort-card button').count() > 0, 'Expected measured best efforts');
+      assert(await bests.locator('.recent-effort-card strong').count() > 0, 'Expected measured best efforts');
     }
     fs.mkdirSync('progress/screenshots', { recursive: true });
     await page.screenshot({ path: `progress/screenshots/performance-bests-${width}.png` });

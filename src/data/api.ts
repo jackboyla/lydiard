@@ -171,6 +171,10 @@ export async function getBestEfforts(range?: DateRange): Promise<BestEffortDista
   return data.distances;
 }
 
+export function getEffortHistory(distance: string): Promise<BestEffortDistance> {
+  return getJson(`/api/best-efforts/history?distance=${encodeURIComponent(distance)}`);
+}
+
 export function setBestEffortRejection(input: {
   distanceLabel: string;
   activityId: string;

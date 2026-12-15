@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { BAKKEN_SOURCE, type RecentEffortsResponse } from '../analysis/bakken';
 import { fetchRecentBestEfforts } from '../data/api';
 
-function duration(seconds: number): string {
+export function duration(seconds: number): string {
   const total = Math.round(seconds);
   const hours = Math.floor(total / 3600);
   const mins = Math.floor(total / 60) % 60;
@@ -42,8 +42,8 @@ function LoadState({ loading, error, onRetry, label }: { loading: boolean; error
   return loading ? <p role="status">Loading {label}…</p> : null;
 }
 
-export function RecentBestEfforts({ onOpenActivity, refreshKey }: {
-  onOpenActivity: (id: string) => void;
+export function RecentBestEfforts({ onHistory, refreshKey }: {
+  onHistory: (label: string) => void;
   refreshKey?: string | number;
 }) {
   const { data, error, retry } = useRecentEfforts(refreshKey);
@@ -60,11 +60,13 @@ export function RecentBestEfforts({ onOpenActivity, refreshKey }: {
       <div className="recent-efforts-grid">{selectedWindow.distances.map((distance) => {
         const effort = distance.efforts[0];
         return <article key={distance.label} className="recent-effort-card">
-          <h4>{distance.label}</h4>
-          {effort ? <button type="button" onClick={() => onOpenActivity(effort.activityId)} aria-label={`Open ${distance.label} best effort: ${effort.activityName}`}>
-            <strong>{duration(effort.seconds)}</strong><span>{duration(effort.paceSecPerKm)}/km</span>
-            <small>{effort.startDateLocal.slice(0, 10) || effort.startDate.slice(0, 10)} · {effort.activityName}</small>
-          </button> : <p>No measured effort</p>}
+          <button type="button" onClick={() => onHistory(distance.label)} aria-label={`View ${distance.label} history`}>
+            <b>{distance.label} ↗</b>
+            {effort ? <>
+              <strong>{duration(effort.seconds)}</strong><span>{duration(effort.paceSecPerKm)}/km</span>
+              <small>{effort.startDateLocal.slice(0, 10) || effort.startDate.slice(0, 10)} · {effort.activityName}</small>
+            </> : <small>No measured effort</small>}
+          </button>
         </article>;
       })}</div>
     </>}

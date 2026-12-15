@@ -45,6 +45,7 @@ CREATE INDEX idx_activity_best_efforts_distance_time ON activity_best_efforts(di
 for id, date, seconds, source in payload['fixtures']:
  db.execute('INSERT INTO activities VALUES (?,?,?,?)',(id,id,date,date))
  db.execute('INSERT INTO activity_best_efforts VALUES (?,?,?,?,?,?,?,?)',('5K',5,id,seconds,seconds/5,source,0,seconds))
+db.execute("INSERT INTO activity_best_efforts VALUES ('10K',10,'boundary',2400,240,'stream',0,2400)")
 db.execute("INSERT INTO best_effort_rejections VALUES ('5K','rejected')")
 print(json.dumps([dict(r) for r in db.execute(payload['query'],{str(i+1): v for i,v in enumerate(payload['binds'])})]))
 `;
@@ -76,3 +77,11 @@ assert.equal(allTime.distances.find((group) => group.label === '5K')?.efforts.le
 assert.equal(allTime.distances.find((group) => group.label === '5K')?.efforts[0].activityId, 'future', 'Existing all-time behavior is preserved');
 assert(!allTime.distances.flatMap((group) => group.efforts).some((effort) => effort.activityId === 'rejected'));
 console.log('Single recent read and indexed all-time top-five queries passed.');
+
+const history = await publicRoutes().request('http://localhost/best-efforts/history?distance=5K', {}, { lydiard: db } as never);
+assert.equal(history.status, 200);
+const { efforts } = await history.json() as BestEffortDistance;
+assert.equal(efforts.length, fixtures.length - 1);
+assert.equal(efforts.at(-1)?.activityId, 'boundary');
+assert.equal(efforts.at(-1)?.rank, efforts.length);
+assert(!efforts.some((effort) => effort.activityId === 'rejected'));
