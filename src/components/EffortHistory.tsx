@@ -5,7 +5,8 @@ import type { BestEffortEntry } from '../types';
 import { duration } from './RecentBestEfforts';
 
 const pageSize = 50;
-const yearOf = (effort: BestEffortEntry) => (effort.startDateLocal || effort.startDate).slice(0, 4);
+const runDate = (effort: BestEffortEntry) => effort.startDateLocal || effort.startDate;
+const yearOf = (effort: BestEffortEntry) => runDate(effort).slice(0, 4);
 
 export default function EffortHistory({ distance, refreshKey, onClose, renderEffort }: {
   distance: string;
@@ -18,6 +19,7 @@ export default function EffortHistory({ distance, refreshKey, onClose, renderEff
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [year, setYear] = useState('');
+  const [monthly, setMonthly] = useState(true);
   const [order, setOrder] = useState('fastest');
   const [limit, setLimit] = useState(pageSize);
 
@@ -39,11 +41,18 @@ export default function EffortHistory({ distance, refreshKey, onClose, renderEff
 
   const years = [...new Set(efforts?.map(yearOf))].sort().reverse();
   const selected = years.includes(year) ? year : '';
+  const months = new Set<string>();
   const ranked = (efforts ?? []).filter(e => !selected || yearOf(e) === selected)
-    .map((effort, i) => ({ ...effort, rank: i + 1, date: Date.parse(effort.startDateLocal || effort.startDate) }));
+    .map((effort, i) => {
+      const month = runDate(effort).slice(0, 7);
+      const monthBest = !months.has(month);
+      months.add(month);
+      return { ...effort, rank: i + 1, date: Date.parse(runDate(effort)), monthBest };
+    });
   const chronological = [...ranked].sort((a, b) => a.date - b.date);
+  const chartEfforts = monthly ? chronological.filter(e => e.monthBest) : chronological;
   let best = Infinity;
-  const points = chronological.map(({ date, seconds }) => {
+  const points = chartEfforts.map(({ date, seconds }) => {
     best = Math.min(best, seconds);
     return { date, seconds, best };
   });
@@ -67,7 +76,11 @@ export default function EffortHistory({ distance, refreshKey, onClose, renderEff
               {years.map(value => <option key={value}>{value}</option>)}
             </select>
           </div>
-          <p>Each dot shows one run’s fastest {distance}. The line tracks your best in this period.</p>
+          <div className="recent-efforts-tabs" role="group" aria-label="Chart detail">
+            <button type="button" aria-pressed={monthly} onClick={() => setMonthly(true)}>Monthly bests</button>
+            <button type="button" aria-pressed={!monthly} onClick={() => setMonthly(false)}>Every run</button>
+          </div>
+          <p>Each dot shows the fastest {distance} {monthly ? 'that month' : 'in one run'}. The line tracks your best in this period.</p>
           <ResponsiveContainer width="100%" height={220}>
             <LineChart data={points} margin={{ top: 14, right: 18, bottom: 4 }}>
               <CartesianGrid vertical={false} stroke="var(--border-soft)" />

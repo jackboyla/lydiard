@@ -14005,3 +14005,4 @@ body:has(.effort-history[open]) { overflow: hidden; }
 }
 
 .effort-history > button { width: 100%; margin-top: 12px; }
+.effort-history .recent-efforts-tabs { margin-bottom: 10px; font-size: .85rem; }
