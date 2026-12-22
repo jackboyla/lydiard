@@ -1,12 +1,16 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { recordedActivities } from './recordedActivities';
 import { observationReadRoutes } from './observationReads';
 import { coverageRoutes } from './coverage';
 import type { Env } from '../env';
+import { BEST_EFFORT_TARGETS } from '../../src/analysis/bestEfforts';
+import { computeBestEfforts, computeRecentBestEfforts, distanceEfforts, rankedEffort } from '../bestEfforts';
 import { getActivities, getAthlete, getDailyRecoveries, getPlannedSessions } from '../db';
 import { recordedWeeks } from '../weeklyEvidence';
 import { monday } from '../../src/data/weeklyEvidence';
 import { normalizeFrom, normalizeTo } from '../http';
+import { buildDatasetOverview, buildHistoryBundle, buildLlmsTxt, renderHistoryMarkdown } from '../llmAccess';
 import { buildPlanContext } from '../planContext';
 import { runSync } from '../sync';
 import { loadAnalyses } from './public';
@@ -14,6 +18,7 @@ import { buildCoachContext } from '../coachContext';
 import { AgentPlanConflictError, AgentPlanInputError, parseAgentPlanSubmission, publishAgentPlan } from '../agentPlan';
 import { EXPERT_WISDOM_SOURCES, getExpertWisdom } from '../expertWisdom';
 import { compactAgentCoachContext } from '../agentCoachContext';
+import { authenticateAgentKey, extractAgentCredential, type AgentAuthScope } from '../shareAuth';
 import { analyzeRecovery, summarizeRecovery } from '../../src/analysis/recovery';
 
 function localToday(env: Env): string {
@@ -31,25 +36,113 @@ const RECOVERY_INSTRUCTIONS =
   'These are historical model estimates. Inspect each observation, its source, restingHrReview and available baseline nights. ' +
   'Use recovery-observations and its versions for original measurements. A missing check-in gives no evidence about how the runner felt.';
 
-export function agentRoutes(): Hono<{ Bindings: Env }> {
-  const app = new Hono<{ Bindings: Env }>();
+export function agentRoutes(): Hono<{ Bindings: Env; Variables: { agentScope: AgentAuthScope } }> {
+  const app = new Hono<{ Bindings: Env; Variables: { agentScope: AgentAuthScope } }>();
 
-  // API-key guard for every agent endpoint. Accepts the key either as a Bearer
-  // header (Custom GPT Actions, scripts) OR as a ?key= / ?token= query param, so a
-  // plain ChatGPT chat — which can only fetch anonymous URLs — can reach it too.
-  // Note: a key in the URL is logged in more places than a header; prefer the
-  // header where possible and use a dedicated, rotatable key for URL access.
+  app.onError((error, c) => {
+    if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
+    return c.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+  });
+
+  // API-key guard for every agent endpoint. Accepts either AGENT_API_KEY (full),
+  // READ_API_KEY, or the revocable D1 read-only share key via Bearer header or ?key=/?token=.
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store');
-    const expected = c.env.AGENT_API_KEY;
-    const header = c.req.header('Authorization') ?? '';
-    const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-    const queryKey = c.req.query('key') ?? c.req.query('token') ?? '';
-    const provided = bearer || queryKey;
-    if (!expected || provided !== expected) {
+    const provided = extractAgentCredential(c);
+    const scope = await authenticateAgentKey(c.env, provided);
+    if (!scope) {
       return c.json({ error: 'Unauthorized. Provide the API key via Bearer header or ?key=.' }, 401);
     }
+    c.set('agentScope', scope);
     await next();
+  });
+
+  app.get('/', async (c) => {
+    const origin = new URL(c.req.url).origin;
+    const format = c.req.query('format');
+    if (format === 'markdown' || (!format && (c.req.header('Accept') ?? '').includes('text/markdown'))) {
+      return c.text(buildLlmsTxt(origin), 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+    }
+    const overview = await buildDatasetOverview(c.env.lydiard, origin, c.get('agentScope'));
+    return c.json(overview);
+  });
+
+  app.get('/brief', async (c) => {
+    const rawDays = c.req.query('days');
+    let days = 90;
+    if (rawDays !== undefined) {
+      if (!/^\d+$/.test(rawDays) || Number(rawDays) < 7 || Number(rawDays) > 365) {
+        return c.json({ error: 'days must be an integer from 7 through 365.' }, 400);
+      }
+      days = Number(rawDays);
+    }
+    const format = c.req.query('format') ?? 'markdown';
+    if (format !== 'markdown' && format !== 'json') {
+      return c.json({ error: 'format must be markdown or json.' }, 400);
+    }
+    const bundle = await buildHistoryBundle(c.env.lydiard, new URL(c.req.url).origin, { mode: 'brief', days });
+    if (format === 'json') return c.json(bundle);
+    return c.text(renderHistoryMarkdown(bundle), 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+  });
+
+  app.get('/full-history', async (c) => {
+    const rawFrom = c.req.query('from');
+    const rawTo = c.req.query('to');
+    const from = rawFrom !== undefined ? agentDate(rawFrom) : null;
+    const to = rawTo !== undefined ? agentDate(rawTo) : null;
+    if ((rawFrom !== undefined && !from) || (rawTo !== undefined && !to) || (from && to && from > to)) {
+      return c.json({ error: 'from and to must be valid YYYY-MM-DD dates with from <= to.' }, 400);
+    }
+    const format = c.req.query('format') ?? 'markdown';
+    if (format !== 'markdown' && format !== 'json') {
+      return c.json({ error: 'format must be markdown or json.' }, 400);
+    }
+    const bundle = await buildHistoryBundle(c.env.lydiard, new URL(c.req.url).origin, {
+      mode: 'full',
+      from,
+      to,
+    });
+    const download = c.req.query('download') === '1';
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (format === 'json') {
+      if (download) {
+        c.header('Content-Disposition', `attachment; filename="lydiard-history-${stamp}.json"`);
+      }
+      return c.json(bundle);
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'text/markdown; charset=utf-8' };
+    if (download) {
+      headers['Content-Disposition'] = `attachment; filename="lydiard-history-${stamp}.md"`;
+    }
+    return c.text(renderHistoryMarkdown(bundle), 200, headers);
+  });
+
+  app.get('/best-efforts', async (c) => {
+    const distance = c.req.query('distance');
+    if (distance !== undefined) {
+      const target = BEST_EFFORT_TARGETS.find(({ label }) => label.toLowerCase() === distance.trim().toLowerCase());
+      if (!target) {
+        return c.json(
+          { error: `Unknown distance. Supported: ${BEST_EFFORT_TARGETS.map((t) => t.label).join(', ')}.` },
+          400,
+        );
+      }
+      const rows = await distanceEfforts(c.env.lydiard, target.label, -1);
+      return c.json({ ...target, efforts: rows.map(rankedEffort) });
+    }
+    const rawFrom = c.req.query('from');
+    const rawTo = c.req.query('to');
+    const from = rawFrom !== undefined ? agentDate(rawFrom) : undefined;
+    const to = rawTo !== undefined ? agentDate(rawTo) : undefined;
+    if ((rawFrom !== undefined && !from) || (rawTo !== undefined && !to) || (from && to && from > to)) {
+      return c.json({ error: 'from and to must be valid YYYY-MM-DD dates with from <= to.' }, 400);
+    }
+    const distances = await computeBestEfforts(c.env.lydiard, {
+      from: from ? `${from}T00:00:00` : undefined,
+      to: to ? `${to}T23:59:59.999Z` : undefined,
+    });
+    const recent = !from && !to ? await computeRecentBestEfforts(c.env.lydiard) : null;
+    return c.json({ from: from ?? null, to: to ?? null, distances, recent });
   });
 
   app.route('/activities', recordedActivities);
@@ -160,6 +253,9 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
   });
 
   app.post('/plans', async (c) => {
+    if (c.get('agentScope') !== 'full') {
+      return c.json({ error: 'This API key is read-only and cannot publish plans.' }, 403);
+    }
     try {
       const body = await c.req.json<unknown>();
       const submission = parseAgentPlanSubmission(body);
@@ -174,6 +270,9 @@ export function agentRoutes(): Hono<{ Bindings: Env }> {
   });
 
   app.post('/sync', async (c) => {
+    if (c.get('agentScope') !== 'full') {
+      return c.json({ error: 'This API key is read-only and cannot trigger syncs.' }, 403);
+    }
     // Kick off a sync in the background so the request returns promptly.
     c.executionCtx.waitUntil(
       runSync(c.env, c.env.lydiard).catch(async (error: unknown) => {

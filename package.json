@@ -36,6 +36,7 @@
     "weekly-totals:smoke": "tsx scripts/weekly-totals-smoke.ts",
     "recovery:smoke": "tsx scripts/recovery-smoke.ts",
     "push-reminder:smoke": "tsx scripts/push-reminder-smoke.ts",
+    "llm-share:smoke": "tsx scripts/llm-share-smoke.ts",
     "screenshots": "tsx scripts/capture-screenshots.ts",
     "gpu-monitor": "node gpu-monitor/server.mjs",
     "gpu-monitor:test": "node --test gpu-monitor/monitor.test.mjs",

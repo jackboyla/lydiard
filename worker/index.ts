@@ -4,6 +4,8 @@ import { HTTPException } from 'hono/http-exception';
 import type { ExecutionContext, ScheduledController } from '@cloudflare/workers-types';
 import type { Env } from './env';
 import { buildOpenApiDocument } from './openapi';
+import { buildLlmsTxt } from './llmAccess';
+import { mcpRoutes } from './mcp';
 import { publicRoutes } from './routes/public';
 import { agentRoutes } from './routes/agent';
 import { authRoutes } from './routes/auth';
@@ -27,12 +29,15 @@ app.use('/api/*', (c, next) => {
 });
 
 app.get('/openapi.json', (c) => c.json(buildOpenApiDocument(new URL(c.req.url).origin) as object));
+app.get('/llms.txt', (c) => c.text(buildLlmsTxt(new URL(c.req.url).origin), 200, { 'Content-Type': 'text/markdown; charset=utf-8' }));
 
+const agentApp = agentRoutes();
 app.route('/auth', authRoutes());
 app.route('/check-in', checkinPageRoutes());
 app.route('/api/whatsapp/webhook', whatsappWebhookRoutes());
 app.route('/api/garmin/ifttt', garminNotification);
-app.route('/api/agent', agentRoutes());
+app.route('/api/agent', agentApp);
+app.route('/mcp', mcpRoutes(agentApp));
 app.route('/api/ingest', ingestRoutes());
 app.route('/api/coach', coachRoutes());
 app.route('/api', publicRoutes());

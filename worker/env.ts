@@ -11,6 +11,7 @@ export interface Env {
 
   // Agent access
   AGENT_API_KEY: string; // secret — bearer token for /api/agent/*
+  READ_API_KEY?: string; // optional separate read-only token for /api/agent/* and /mcp
   INGEST_API_KEY?: string; // optional separate bearer token for external Garmin/file ingest
 
   // Human-facing map/dashboard gate. When set, the public /api/* read endpoints

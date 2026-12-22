@@ -1,11 +1,21 @@
 # Training evidence API
 
-Import the Worker's public `/openapi.json` into a Custom GPT Action and configure API key authentication with a Bearer header. The private Lydiard Training Log connector exposes the evidence operations directly. The Worker reads the same D1 records as the app and opens an archived activity file only on request.
+Lydiard exposes your training history to any LLM in three ways using the same Cloudflare Worker:
+
+1. **Remote MCP (`POST /mcp`)** — Streamable HTTP JSON-RPC server with read-only tools for Claude, ChatGPT Connectors, Codex, Claude Code, Cursor, and Gemini CLI (`Authorization: Bearer <key>`).
+2. **Self-describing REST (`GET /llms.txt`, `GET /api/agent`, `GET /api/agent/brief`, `GET /api/agent/full-history`, `GET /api/agent/best-efforts`)** — accepts `Authorization: Bearer <key>` or `?key=<key>` for URL-fetching LLMs.
+3. **OpenAPI 3.1 (`GET /openapi.json`)** — import into a Custom GPT Action with Bearer authentication.
+
+Open **☰ → Share with an LLM** in the web app (protected by `SITE_PASSWORD`) to enable, copy, rotate, or revoke a read-only share key (`lyd_ro_...`), or download the entire history as Markdown. Read-only keys (`READ_API_KEY` or the UI-managed share key) can call all read endpoints and MCP tools but return `403` on write routes (`POST /api/agent/plans`, `POST /api/agent/sync`). `AGENT_API_KEY` remains full-access for compatibility.
 
 All paths below start with `/api/agent`. Use ISO calendar dates for `from` and `to`. Follow opaque cursors with the same filters and resolution until `nextCursor` is null. A null value or an absent subjective report means unknown.
 
 | Read | What it returns |
 | --- | --- |
+| `/` | Dataset totals, date span, key scope, and endpoint map (`?format=json\|markdown`). |
+| `/brief` | All-year running rollups, all-time and 30/60/90-day personal bests, last 16 weeks, and recent runs, recovery, check-ins, day notes, and gym sessions (`?days=90&format=markdown\|json`). |
+| `/full-history` | Entire recorded history across all years (or optional `from`/`to` bounds) in one compact Markdown or JSON response. |
+| `/best-efforts` | All-time or date-bounded personal bests, recent 30/60/90-day bests with Bakken paces, or all performances for a single `?distance=5K`. |
 | `/data-coverage?from&to` | Counts of activities with HR, power, charts, source samples, laps and feedback, plus days with recovery or check-ins and the gym session count. Request 1–31 dates. Activity and gym counts use UTC start dates. |
 | `/activities/history` | Activity summaries in UTC start-date and ID order. Dates are inclusive. Page size defaults to 30 and can reach 100. |
 | `/activities/{id}` and `/activities/{id}/laps` | One activity, its note, feedback and source references, or its device laps with calculated boundaries. |

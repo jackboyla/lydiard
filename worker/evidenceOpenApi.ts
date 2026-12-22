@@ -58,6 +58,20 @@ function originalBytes(description: string) {
 }
 
 export const evidencePaths = {
+  '/api/agent': get('getDatasetIndex', 'Read dataset totals, date span, key scope, and available endpoints.', [
+    param('format', { type: 'string', enum: ['json', 'markdown'], default: 'json' }),
+  ], object({ generatedAt: string, scope: string, instructions: string })),
+  '/api/agent/brief': get('getTrainingBrief', 'Read an all-years rollup, all-time + 30/60/90-day personal bests, last 16 weeks, and recent runs, recovery, check-ins, day notes, and gym sessions.', [
+    param('days', { type: 'integer', minimum: 7, maximum: 365, default: 90 }),
+    param('format', { type: 'string', enum: ['markdown', 'json'], default: 'markdown' }),
+  ], object({ generatedAt: string, mode: string })),
+  '/api/agent/full-history': get('getFullHistory', 'Read the entire recorded training history across all years (or an optional date range) in one compact Markdown or JSON response.', [
+    param('from', date), param('to', date),
+    param('format', { type: 'string', enum: ['markdown', 'json'], default: 'markdown' }),
+  ], object({ generatedAt: string, mode: string })),
+  '/api/agent/best-efforts': get('getBestEfforts', 'Read all-time personal bests, date-bounded bests, recent 30/60/90-day bests with Bakken paces, or all performances for a single distance.', [
+    param('distance'), param('from', date), param('to', date),
+  ], object({ from: nullableString, to: nullableString })),
   '/api/agent/data-coverage': get('getDataCoverage', 'Count available observations over 1–31 inclusive dates. Runs and gym sessions use UTC start dates.', [param('from', date, true), param('to', date, true)],
     object({ from: date, to: date, ...fields('days activities withSummaryHeartRate withSummaryPower withStoredChart withArchivedRecords withLaps withFeedback daysWithRecovery daysWithCheckin gymSessions', integer) })),
   '/api/agent/activities/history': get('getActivityHistory', 'Page recorded activities by UTC start time and ID. Both date bounds are inclusive.', history(100), object({ activities: array(ref('Activity')), nextCursor: nullableString, provenance: activityDetailEvidence.provenance })),

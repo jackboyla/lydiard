@@ -1,11 +1,12 @@
 import { getDurationProfiles } from '../coachContext';
 import { recoveryReadCtes } from '../recoveryQuery';
 import { Hono } from 'hono';
-import type { D1Database } from '@cloudflare/workers-types';
-import type { ActivityDetail, BestEffortDistance, BestEffortEntry, RecoveryNight, SyncStatus, WeeklyAnalysis } from '../../src/types';
+import type { ActivityDetail, ActivitySummary, RecoveryNight, SyncStatus, WeeklyAnalysis } from '../../src/types';
 import { analyzeWeeks } from '../../src/analysis/fatigue';
 import { BEST_EFFORT_TARGETS } from '../../src/analysis/bestEfforts';
-import { inferGoldenZone, recentEffortRange, RECENT_EFFORT_WINDOWS } from '../../src/analysis/bakken';
+import { computeBestEfforts, computeRecentBestEfforts, distanceEfforts, rankedEffort } from '../bestEfforts';
+import { buildHistoryBundle, renderHistoryMarkdown } from '../llmAccess';
+import { disableLlmShare, enableLlmShare, getLlmShareState, rotateLlmShare } from '../shareAuth';
 import type { Env } from '../env';
 import {
   clearAthleteConnection,
@@ -222,21 +223,7 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     return c.json({ ...target, efforts: rows.map(rankedEffort) });
   });
 
-  app.get('/best-efforts/recent', async (c) => {
-    const now = new Date();
-    // One indexed 90-day read serves every window; do not scan all history
-    // three times with date functions or SQL window rankings.
-    const oldest = recentEffortRange(90, now).from;
-    const rows = await loadBestEffortRows(c.env.lydiard, {
-      from: `${oldest}T00:00:00`, to: now.toISOString(), streamOnly: true,
-    });
-    const windows = RECENT_EFFORT_WINDOWS.map((days) => {
-      const range = recentEffortRange(days, now);
-      const distances = rankBestEfforts(rows.filter((row) => row.start_date >= `${range.from}T00:00:00`));
-      return { days, ...range, distances, goldenZone: inferGoldenZone(distances) };
-    });
-    return c.json({ asOf: now.toISOString(), windows });
-  });
+  app.get('/best-efforts/recent', async (c) => c.json(await computeRecentBestEfforts(c.env.lydiard)));
 
   app.patch('/best-efforts/rejections', async (c) => {
     let payload: unknown;
@@ -526,6 +513,45 @@ export function publicRoutes(): Hono<{ Bindings: Env }> {
     return c.json({ ok: true, message: 'Strava connection cleared. Existing training rows were kept.' });
   });
 
+  app.get('/llm-share', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(await getLlmShareState(c.env));
+  });
+
+  app.post('/llm-share/enable', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    if (!c.env.SITE_PASSWORD) {
+      return c.json({ error: 'Set SITE_PASSWORD before enabling LLM sharing.' }, 503);
+    }
+    return c.json(await enableLlmShare(c.env));
+  });
+
+  app.post('/llm-share/disable', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    if (!c.env.SITE_PASSWORD) {
+      return c.json({ error: 'Set SITE_PASSWORD before managing LLM sharing.' }, 503);
+    }
+    return c.json(await disableLlmShare(c.env));
+  });
+
+  app.post('/llm-share/rotate', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    if (!c.env.SITE_PASSWORD) {
+      return c.json({ error: 'Set SITE_PASSWORD before rotating LLM sharing.' }, 503);
+    }
+    return c.json(await rotateLlmShare(c.env));
+  });
+
+  app.get('/llm-share/export', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    const bundle = await buildHistoryBundle(c.env.lydiard, new URL(c.req.url).origin, { mode: 'full' });
+    const stamp = new Date().toISOString().slice(0, 10);
+    return c.text(renderHistoryMarkdown(bundle), 200, {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Disposition': `attachment; filename="lydiard-history-${stamp}.md"`,
+    });
+  });
+
   return app;
 }
 
@@ -555,100 +581,4 @@ function requiredPlanDate(value: string): string | undefined {
   }
   const parsed = new Date(`${date}T00:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : undefined;
-}
-
-interface StoredBestEffortRow {
-  distance_label: string;
-  distance_km: number;
-  activity_id: string;
-  activity_name: string;
-  start_date: string;
-  start_date_local: string;
-  seconds: number;
-  pace_sec_per_km: number;
-  source: BestEffortEntry['source'];
-  segment_start_sec: number | null;
-  segment_end_sec: number | null;
-}
-
-const BEST_EFFORT_COLUMNS = `e.distance_label, e.distance_km, e.activity_id, a.name AS activity_name,
-  a.start_date, a.start_date_local, e.seconds, e.pace_sec_per_km, e.source,
-  e.segment_start_sec, e.segment_end_sec`;
-const ACCEPTED_BEST_EFFORT = `NOT EXISTS (
-  SELECT 1 FROM best_effort_rejections r
-  WHERE r.distance_label = e.distance_label AND r.activity_id = e.activity_id
-)`;
-
-async function loadBestEffortRows(
-  db: D1Database,
-  opts: { from?: string; to?: string; streamOnly?: boolean },
-): Promise<StoredBestEffortRow[]> {
-  const clauses = [ACCEPTED_BEST_EFFORT];
-  const binds: string[] = [];
-  if (opts.streamOnly) clauses.push("e.source = 'stream'");
-  if (opts.from) {
-    binds.push(opts.from);
-    clauses.push(`a.start_date >= ?${binds.length}`);
-  }
-  if (opts.to) {
-    binds.push(opts.to);
-    clauses.push(`a.start_date <= ?${binds.length}`);
-  }
-  // CROSS JOIN keeps the small, date-indexed activities range on the outer
-  // loop. The efforts primary key then looks up each activity's distances.
-  const rows = await db.prepare(`SELECT ${BEST_EFFORT_COLUMNS}
-    FROM activities a INDEXED BY idx_activities_start
-    CROSS JOIN activity_best_efforts e ON e.activity_id = a.id
-    WHERE ${clauses.join(' AND ')}`).bind(...binds).all<StoredBestEffortRow>();
-  return rows.results ?? [];
-}
-
-async function computeBestEfforts(
-  db: D1Database,
-  opts: { from?: string; to?: string },
-): Promise<BestEffortDistance[]> {
-  if (opts.from || opts.to) return rankBestEfforts(await loadBestEffortRows(db, opts));
-  // Seek directly to each distance's fastest efforts and stop at five.
-  // This avoids ranking every persisted effort for the all-time panel.
-  const groups = await Promise.all(BEST_EFFORT_TARGETS.map(({ label }) => distanceEfforts(db, label, 5)));
-  return rankBestEfforts(groups.flat());
-}
-
-async function distanceEfforts(db: D1Database, label: string, limit: number) {
-  const rows = await db.prepare(`SELECT ${BEST_EFFORT_COLUMNS}
-    FROM activity_best_efforts e INDEXED BY idx_activity_best_efforts_distance_time
-    CROSS JOIN activities a ON a.id = e.activity_id
-    WHERE e.distance_label = ?1 AND ${ACCEPTED_BEST_EFFORT}
-    ORDER BY e.seconds ASC, a.start_date DESC, e.activity_id ASC LIMIT ?2`)
-    .bind(label, limit).all<StoredBestEffortRow>();
-  return rows.results ?? [];
-}
-
-function rankedEffort(row: StoredBestEffortRow, index: number): BestEffortEntry {
-  return {
-    rank: index + 1,
-    activityId: row.activity_id,
-    activityName: row.activity_name,
-    startDate: row.start_date,
-    startDateLocal: row.start_date_local,
-    seconds: row.seconds,
-    paceSecPerKm: row.pace_sec_per_km,
-    source: row.source,
-    segmentStartSec: row.segment_start_sec ?? undefined,
-    segmentEndSec: row.segment_end_sec ?? undefined,
-  };
-}
-
-function rankBestEfforts(rows: StoredBestEffortRow[]): BestEffortDistance[] {
-  const sorted = [...rows].sort((a, b) => a.seconds - b.seconds
-    || (a.start_date > b.start_date ? -1 : a.start_date < b.start_date ? 1 : 0)
-    || (a.activity_id < b.activity_id ? -1 : a.activity_id > b.activity_id ? 1 : 0));
-  const byLabel = new Map<string, BestEffortEntry[]>();
-  for (const row of sorted) {
-    const efforts = byLabel.get(row.distance_label) ?? [];
-    if (efforts.length >= 5) continue;
-    efforts.push(rankedEffort(row, efforts.length));
-    byLabel.set(row.distance_label, efforts);
-  }
-  return BEST_EFFORT_TARGETS.map((target) => ({ ...target, efforts: byLabel.get(target.label) ?? [] }));
 }

@@ -439,3 +439,51 @@ export function getGymSets(id: string): Promise<{ sets: StrengthSet[]; version: 
 export function saveGymSets(id: string, sets: StrengthSet[], expectedVersion: string): Promise<{ sets: StrengthSet[]; version: string }> {
   return mutationJson(`/api/gym/${encodeURIComponent(id)}/sets`, 'POST', { sets, expectedVersion });
 }
+
+export interface LlmShareState {
+  configured: boolean;
+  enabled: boolean;
+  token: string | null;
+  createdAt: string | null;
+  rotatedAt: string | null;
+}
+
+export function getLlmShare(): Promise<LlmShareState> {
+  return getJson<LlmShareState>('/api/llm-share');
+}
+
+export function enableLlmShare(): Promise<LlmShareState> {
+  return mutationJson<LlmShareState>('/api/llm-share/enable', 'POST');
+}
+
+export function disableLlmShare(): Promise<LlmShareState> {
+  return mutationJson<LlmShareState>('/api/llm-share/disable', 'POST');
+}
+
+export function rotateLlmShare(): Promise<LlmShareState> {
+  return mutationJson<LlmShareState>('/api/llm-share/rotate', 'POST');
+}
+
+export async function downloadLlmHistory(): Promise<{ filename: string; bytes: number }> {
+  const response = await fetch(`${BASE}/api/llm-share/export`, { headers: siteHeaders() });
+  if (response.status === 401) {
+    throw new SiteUnauthorizedError();
+  }
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiResponseError(payload?.error ?? `Export failed: ${response.status}`, response.status);
+  }
+  const text = await response.text();
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `lydiard-history-${stamp}.md`;
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { filename, bytes: blob.size };
+}

@@ -49,6 +49,7 @@ import { TrainingView, type TrainingJumpApi } from './components/TrainingView';
 import { WeeklyTotalsChart } from './components/WeeklyTotalsChart';
 import { RollingLoadChart } from './components/RollingLoadChart';
 import { PushReminderControl } from './components/PushReminderControl';
+import { LlmShareControl } from './components/LlmShareControl';
 import { SectionTabs, replaceTabInLocation, tabFromLocation, type SectionTab } from './components/SectionTabs';
 import {
   getActivities,
@@ -817,6 +818,8 @@ export default function App() {
           )}
 
           <PushReminderControl />
+
+          <LlmShareControl onOpen={() => setMenuOpen(false)} />
 
           <button className="utility-menu-button" type="button" onClick={openRouteExplorer}>
             <MapIcon size={16} aria-hidden="true" /> Explore routes
